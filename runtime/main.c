@@ -204,6 +204,9 @@ static void boot(const char *root) {
     loader_load(exefs);
     rando_boot();  // the chosen seed's data patches go into the freshly loaded module
     { extern void settings_load(void); settings_load(); }
+#ifdef GAME_TAIKO
+    { extern void taiko_rate_boot(void); taiko_rate_boot(); }  // (the update rate, from the settings just loaded: runtime/taiko/rate.c)
+#endif
     kernel_init();
     dispatch_init();
 
