@@ -105,3 +105,65 @@ void taiko_lumen_probe(Cpu *c) {  // x8 = &state->accumulator (+0x9c): the movie
         fclose(f);
     }
 }
+
+// ---- Optional clock log (LARECOMP_TAIKO_CLOCK_LOG=<prefix>; probes in tools/patches_taiko.py)
+//   <prefix>_play.csv   wall_ns, which update, frame count, play clock (ms), audio offset (ms), audio base (ms)
+//   <prefix>_mini.csv   wall_ns, mini-game clock (ms), its audio offset (ms), update count
+//   <prefix>_adjust.csv wall_ns, player, note adjust in ms as handed to the judgment
+// Field offsets as read from the game (App::EnsoGameManager +0x5a0 frames, +0x598 clock, +0x5a8 offset, +0x590 base; the
+// mini-game object +0x94 clock, +0x98 offset, +0xa0 count).
+static FILE *g_log_play, *g_log_mini, *g_log_adj;
+
+static int clock_log_on(void) {
+    static int state;  // 0 not asked, 1 off, 2 on
+    if (state) return state == 2;
+    const char *e = getenv("LARECOMP_TAIKO_CLOCK_LOG");
+    state = 1;
+    if (!e || !*e) return 0;
+    char n[600];
+    snprintf(n, sizeof n, "%s_play.csv", e);
+    g_log_play = fopen(n, "w");
+    snprintf(n, sizeof n, "%s_mini.csv", e);
+    g_log_mini = fopen(n, "w");
+    snprintf(n, sizeof n, "%s_adjust.csv", e);
+    g_log_adj = fopen(n, "w");
+    if (!g_log_play || !g_log_mini || !g_log_adj) return 0;
+    fprintf(g_log_play, "wall_ns,id,frames,clock_ms,offset_ms,base_ms\n");
+    fprintf(g_log_mini, "wall_ns,clock_ms,offset_ms,n\n");
+    fprintf(g_log_adj, "wall_ns,player,adjust_ms\n");
+    state = 2;
+    LOG("[taiko] clock log on: %s_*.csv\n", e);
+    return 1;
+}
+
+static void log_flush(void) {
+    static uint64_t last;
+    uint64_t t = probe_now_ns();
+    if (t - last > 1000000000ull) { fflush(g_log_play); fflush(g_log_mini); fflush(g_log_adj); last = t; }
+}
+
+void taiko_probe_play(Cpu *c, int id) {
+    if (!clock_log_on()) return;
+    uint64_t o = c->x[0];
+    fprintf(g_log_play, "%llu,%d,%d,%.6f,%.6f,%.6f\n", (unsigned long long)probe_now_ns(), id, *(int *)(uintptr_t)(o + 0x5a0),
+            *(double *)(uintptr_t)(o + 0x598), *(double *)(uintptr_t)(o + 0x5a8), *(double *)(uintptr_t)(o + 0x590));
+    log_flush();
+}
+
+void taiko_probe_mini(Cpu *c, int unused) {
+    (void)unused;
+    if (!clock_log_on()) return;
+    uint64_t o = c->x[0];
+    fprintf(g_log_mini, "%llu,%.6f,%.6f,%d\n", (unsigned long long)probe_now_ns(), *(float *)(uintptr_t)(o + 0x94),
+            *(float *)(uintptr_t)(o + 0x98), *(int *)(uintptr_t)(o + 0xa0));
+    log_flush();
+}
+
+void taiko_probe_adjust(Cpu *c, int unused) {  // f_70002525c0 (player, s0 = ms, w1 = player index)
+    (void)unused;
+    if (!clock_log_on()) return;
+    float ms;
+    memcpy(&ms, &c->v[0], 4);
+    fprintf(g_log_adj, "%llu,%u,%.4f\n", (unsigned long long)probe_now_ns(), (unsigned)c->x[1], ms);
+    log_flush();
+}

@@ -37,3 +37,21 @@ def _lumen_acc(gen, a):
 
 
 PATCHES[LUMEN_ACC_ADD] = _lumen_acc
+
+
+# PROBES: a call placed before an instruction, which then runs unchanged (gen.py). Measurement only: each does nothing unless
+# LARECOMP_TAIKO_CLOCK_LOG=<prefix> is set (runtime/taiko/rate.c): the play clock at each update (App::EnsoGameManager's
+# update, two variants), the mini-game clock at each update, and the note adjust in ms handed to each player.
+PROBES = {}
+
+
+def _probe(call):
+    def f(gen, a):
+        return f'{{ extern void {call.split("(")[0]}(Cpu *, int); {call}; }}  /* {a:#x}: measurement probe */'
+    return f
+
+
+PROBES[0x70001d9870] = _probe('taiko_probe_play(c, 1)')
+PROBES[0x70001db1f0] = _probe('taiko_probe_play(c, 2)')
+PROBES[0x70000d2540] = _probe('taiko_probe_mini(c, 0)')
+PROBES[0x70002525c0] = _probe('taiko_probe_adjust(c, 0)')

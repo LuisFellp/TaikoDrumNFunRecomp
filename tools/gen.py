@@ -414,6 +414,10 @@ class Module:
                 out.append('    else { ' + ' '.join(self.render_single(ins, a, jump, refs)) + ' } }')
                 last = 'op'
                 continue
+            if a in PROBES:  # a call placed before the instruction, which then runs as it is (tools/patches_taiko.py PROBES)
+                flush()
+                out.append('    ' + PROBES[a](self, a))
+                last = 'op'
             if a in HOOKS:  # hook site (tools/patches.py HOOKS): the runtime decides, the instruction stays as it is
                 flush()
                 word, targets, _ = HOOKS[a]
@@ -491,7 +495,7 @@ class Module:
 
 # tools/patches.py, for the main module only (its sites are main addresses): loaded in main() once the game version
 # is known from the NSO's build ID (tools/game_addresses.py; an unknown build ID stops the generator)
-HOOKS, PATCHES = {}, {}
+HOOKS, PATCHES, PROBES = {}, {}, {}
 
 # --dyn-base (lifter.gaddr): jump table and dispatch switches compare window offsets, so their case labels stay
 # constants; the hand-written patches' code addresses move with the window like the lifted ones.
@@ -532,7 +536,7 @@ def write_if_changed(path, text):
 
 
 def main():
-    global HOOKS, PATCHES
+    global HOOKS, PATCHES, PROBES
     ap = argparse.ArgumentParser()
     ap.add_argument('name')
     ap.add_argument('nso')
@@ -559,7 +563,7 @@ def main():
     if args.name == 'main' and args.game == 'taiko':
         import patches_taiko
         patches_taiko.check_build(m.nso.build_id)
-        HOOKS, PATCHES = patches_taiko.HOOKS, patches_taiko.PATCHES
+        HOOKS, PATCHES, PROBES = patches_taiko.HOOKS, patches_taiko.PATCHES, patches_taiko.PROBES
         print(f'main: Taiko profile (build {m.nso.build_id[:16]}), {len(PATCHES)} patch(es): tools/patches_taiko.py', file=sys.stderr)
     elif args.name == 'main':
         import game_addresses
