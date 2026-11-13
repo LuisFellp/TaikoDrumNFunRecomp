@@ -157,3 +157,35 @@ PROVEN (numbers):
   it is NOT a frame- or vblank-counted timeout; looks like a lost wakeup / mutex-condvar race in the runtime (unfixed).
 Still open: mini-game start-to-first-beat comparison (needs the mini-game scene: the user plays it once per rate with
 LARECOMP_TAIKO_TRACE, or gives the menu sequence), the calibration measurement screen, PresentMon elevated, .nusktb timing.
+
+## Phase 3 (partly approved 2026-11-13) - state
+Approved and DONE (git, branch `taiko`, one commit per change): play-clock constant (0x70007991b0, exponent - 1), Lumen accumulator
+(0x7000645c8c, generator patch tools/patches_taiko.py), pace.c's period from the configured rate. Setting: `taiko_hz = 60|120` in
+larecomp.ini, or LARECOMP_TAIKO_HZ. Regenerate with `cd tools && ../tools/venv/Scripts/python.exe gen.py main <dump>/exefs/main
+0x7000000000 ../generated/main --simd c --game taiko` (not with -I: it drops the script's directory from sys.path).
+NOT approved until tested: mini-game clock (0x7000797b34 at 0x70000d25b4 / d25d0, 0x7000797ca4) and the calibration measurement
+(0x7000107d44, 0x7000797c00). At 120 Hz the mini-game therefore still steps 16.67 ms per update (expected to run 2x fast).
+Verified with the PERMANENT mechanism (hidden, muted, audio on at gain 0), a whole 112 s song:
+  60 Hz : 60.00 updates/s, play clock / wall 1.0000, audio offset -5.8..+13.4 ms
+  120 Hz: 120.00 updates/s, play clock / wall 1.0000, audio offset -2.5..+3.4 ms (interval median 8.43, p99 8.68, max 16.9 ms)
+  Lumen movies (53): identical speed histogram at both rates (44 at 1.0x, 8 at 1.85x = BPM-synced, 1 slow).
+Measurement tooling (all inert unless asked): LARECOMP_TAIKO_LUMEN_LOG=<file>, LARECOMP_TAIKO_CLOCK_LOG=<prefix> (probes: gen.py PROBES,
+tools/patches_taiko.py), scripts/taiko_clock_log.ps1 (the user plays, prints clock / wall per clock), scripts/presentmon_capture.ps1.
+
+## Presentation
+- Borderless full screen (`fullscreen = 1`): MAILBOX present mode, the compositor may still be in the path (PresentMon showed
+  "Composed: Flip" in a window; not yet measured in full screen).
+- Exclusive full screen (`fullscreen = 1` + `fullscreen_exclusive = 1`, Windows, VK_EXT_full_screen_exclusive, runtime/nvn/vulkan/
+  fse_win32.c): there is no mailbox in exclusive mode, so the present mode is IMMEDIATE (FIFO queued frames and fell to 78 fps in a
+  scene). Immediate means the image goes to the display as soon as it is presented: THE DISPLAY MUST BE ON VRR (FreeSync) or
+  frames tear. At 120 Hz on the 165 Hz VLK2700 with FreeSync nothing tears below the panel's maximum; without VRR it would tear.
+  Acquired on the RX 9070 XT, 120.0 fps steady for 40 s. The user checks FreeSync in Adrenalin and on the monitor and runs
+  scripts/presentmon_capture.ps1 elevated to see "Hardware: Independent Flip" / "Legacy Flip" and the display intervals.
+
+## Boot hang (open, a runtime bug, not rate related)
+Baseline: 60 Hz 2/30 hangs, 120 Hz 2/30 (plus 1 and 2 earlier). Review of runtime/kernel.c (arbitrate lock / unlock, wait / signal
+process-wide key): ordering matches Horizon; no defect found. The exclusive monitor (runtime/cpu.h EXCL, tools/lifter.py ldst_excl) is a
+CAS: ldxr remembers address and value, stxr is a compare-exchange of that value, clrex clears the address; so it has ABA (a stxr
+succeeds if another thread wrote and restored the same value) and succeeds after another thread wrote the same value. Whether that
+matters here is not shown. The hang dump now samples each running thread's pc / lr for 3 s (kernel.c hang_sample_threads).
+Hang shape: main thread 80 not in the kernel, inside the Lumen script code ("speedx2" strings); worker 86 idle on a condvar.
