@@ -26,6 +26,9 @@
 
 VkG g_vk;
 static SDL_Window *window;
+static bool g_fse_ext;  // VK_EXT_full_screen_exclusive is on the device (Windows, the option: fse_win32.c)
+static bool sc_fse;     // the swapchain being made is an exclusive full screen one (present_mode: no mailbox there)
+static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name);
 
 // The system memory heap a whole-heap import (exec.c host_import) lands in and what it can hold: the largest heap with
 // a host-visible memory type that isn't device-local (all of them device-local: the largest host-visible one), the
@@ -156,6 +159,18 @@ static void create_instance(void) {
     bool strict = getenv("LARECOMP_VK_VALIDATION_STOP") != NULL;
     bool validate = strict || getenv("LARECOMP_VK_VALIDATION") != NULL;
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+#ifdef _WIN32
+    {   // exclusive full screen (an option, fse_win32.c) needs this one
+        extern bool vk_fse_wanted(void);
+        extern const char *vk_fse_instance_ext(void);
+        uint32_t nie = 0;
+        vkEnumerateInstanceExtensionProperties(NULL, &nie, NULL);
+        VkExtensionProperties *iep = calloc(nie ? nie : 1, sizeof *iep);
+        vkEnumerateInstanceExtensionProperties(NULL, &nie, iep);
+        if (vk_fse_wanted() && has_ext(iep, nie, vk_fse_instance_ext())) ext[n_ext++] = vk_fse_instance_ext();
+        free(iep);
+    }
+#endif
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "LARecomp",
                              .pEngineName = "LARecomp", .apiVersion = VK_API_VERSION_1_3};
@@ -608,6 +623,13 @@ static void create_device(void) {
     const char *ext[20];
     uint32_t n_ext = 0;
     ext[n_ext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+#ifdef _WIN32
+    {
+        extern bool vk_fse_wanted(void);
+        extern const char *vk_fse_device_ext(void);
+        if (vk_fse_wanted() && has_ext(ep, ne, vk_fse_device_ext())) { ext[n_ext++] = vk_fse_device_ext(); g_fse_ext = true; }
+    }
+#endif
     g_vk.custom_border = has_ext(ep, ne, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
     if (g_vk.custom_border) ext[n_ext++] = VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME;
     g_vk.divisor = has_ext(ep, ne, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME);
@@ -976,6 +998,10 @@ static VkPresentModeKHR present_mode(void) {
     const char *e = getenv("LARECOMP_VK_PRESENT");
     sc_interp = interp_wanted() == INTERP_ON;
     if (!e && sc_interp) e = "fifo";
+    // Exclusive full screen has no mailbox (Windows' DXGI exclusive flip queues in order): immediate keeps the game's own
+    // pacing (vi.c's virtual display) and shows each frame as it is presented - no queue of 2-3 frames; on a VRR display the
+    // refresh follows the presents, so nothing tears below the panel's maximum.
+    if (!e && sc_fse) e = "immediate";
     VkPresentModeKHR want = !e || !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
                           : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
     uint32_t n = 0;
@@ -1046,6 +1072,9 @@ static void create_swapchain(void) {
         FATAL("Surface needs %u swapchain images; renderer supports at most %d.\n", caps.minImageCount, VK_SC_MAX);
 #endif
     VkSwapchainKHR old = g_vk.swapchain;
+#ifdef _WIN32
+    sc_fse = g_fse_ext && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+#endif
     VkSwapchainCreateInfoKHR ci = {
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
         .imageFormat = sf.format, .imageColorSpace = sf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
@@ -1054,6 +1083,14 @@ static void create_swapchain(void) {
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = present_mode(), .clipped = VK_TRUE,
         .oldSwapchain = old};
     sc_mode = ci.presentMode;
+#ifdef _WIN32
+    bool fse = false;
+    if (sc_fse) {  // (the option, fse_win32.c: not through the compositor)
+        extern void *vk_fse_chain(SDL_Window *);
+        ci.pNext = vk_fse_chain(window);
+        fse = ci.pNext != NULL;
+    }
+#endif
 #ifdef __ANDROID__
     {   // (the window went away after its surface was made - sent to the background right then: no swapchain now, the
         // next frame makes the surface and swapchain again instead of stopping. From mamcjr's LASRecompAndroid, MIT,
@@ -1071,6 +1108,9 @@ static void create_swapchain(void) {
     }
 #else
     VK_CHECK(vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain));
+#ifdef _WIN32
+    if (fse) { extern void vk_fse_acquire(VkDevice, VkSwapchainKHR); vk_fse_acquire(g_vk.dev, g_vk.swapchain); }
+#endif
 #endif
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
     LOG("[vk] swapchain %ux%u, %u images, %s\n", ext.width, ext.height, count,

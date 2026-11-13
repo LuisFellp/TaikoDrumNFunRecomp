@@ -620,7 +620,8 @@ static void present_run(const void *p) {
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR)
         atomic_store_explicit(&present_recreate, 1, memory_order_release);
 #else
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store_explicit(&present_recreate, 1, memory_order_release);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)
+        atomic_store_explicit(&present_recreate, 1, memory_order_release);  // (exclusive full screen lost: alt-tab, a display change)
 #endif
     else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
         static int n;

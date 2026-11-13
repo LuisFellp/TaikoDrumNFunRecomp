@@ -220,6 +220,7 @@ void settings_load(void) {
         if (fields != 2) continue;
         if (!strcmp(key, "aspect")) g_settings.aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
+        else if (!strcmp(key, "fullscreen_exclusive")) g_settings.fullscreen_exclusive = atoi(val) != 0;
         else if (!strcmp(key, "taiko_hz")) g_settings.taiko_hz = atoi(val);
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "audio_output")) {
@@ -372,6 +373,7 @@ void settings_save(void) {
     fprintf(f, "# LAS Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
+    fprintf(f, "fullscreen_exclusive = %d\n", g_settings.fullscreen_exclusive);
     fprintf(f, "taiko_hz = %d\n", g_settings.taiko_hz);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "audio_output = %s\n", k_audio_out_keys[g_settings.audio_out == AUDIO_OUT_51]);

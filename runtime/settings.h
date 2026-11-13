@@ -38,6 +38,7 @@ enum { FPS_OFF, FPS_TOP_LEFT, FPS_TOP_RIGHT, FPS_BOTTOM_LEFT, FPS_BOTTOM_RIGHT, 
 typedef struct {
     int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
     bool fullscreen;
+    bool fullscreen_exclusive;  // Windows: exclusive full screen (VK_EXT_full_screen_exclusive, runtime/nvn/vulkan/fse_win32.c)
     int taiko_hz;        // Taiko: the game's update rate, 60 or 120 (runtime/taiko/rate.c; LARECOMP_TAIKO_HZ overrides)
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
     bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
