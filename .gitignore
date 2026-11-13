@@ -23,3 +23,4 @@ run1.out
 batch_*.err
 batch_*.out
 taiko.log
+scripts/out/
