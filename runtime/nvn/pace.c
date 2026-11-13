@@ -116,7 +116,12 @@ static void hold_cadence(bool held) {
             uint64_t vt = __atomic_load_n(&g_vsync_ns, __ATOMIC_ACQUIRE);  // (first: the count is then at least its vsync's,
             n = __atomic_load_n(&g_vsync_count, __ATOMIC_ACQUIRE);          // so a vsync in between only wakes us early)
             if (n >= target || plat_now_ns() - t0 > 40000000ull) break;
+#ifdef GAME_TAIKO
+            extern uint64_t taiko_vsync_period_ns(void);  // (the configured update rate: runtime/taiko/rate.c)
+            uint64_t at = vt + (target - n) * taiko_vsync_period_ns() + 250000ull;
+#else
             uint64_t at = vt + (target - n) * 16666667ull + 250000ull;
+#endif
             uint64_t now = plat_now_ns();
             plat_sleep_until_ns(at > now + 100000ull ? at : now + 100000ull);
         }
