@@ -1046,6 +1046,40 @@ void kernel_dump_threads(const char *prefix) {
 //   vkAcquire...) that long
 // -> "[hang]" lines: why, the renderer's state (render thread queue, what each noted thread waits on), every guest
 // thread with its kernel wait and guest frames, and the kernel trace. At most 6 dumps per run.
+// After the dump: 30 samples, 100 ms apart, of the pc / lr of every guest thread that is not waiting in the kernel. Those are the
+// last call through dispatch (an indirect call, a virtual one), so a thread that makes progress shows many different values, and
+// one spinning in a loop of direct code shows one or a few it keeps repeating. Lock-free: a hang may hold g_klock.
+static void hang_sample_threads(const char *prefix) {
+    enum { NS = 30, MAXD = 6 };
+    struct { KThread *t; uint64_t pc[MAXD], lr[MAXD]; int n[MAXD], nd, other; } s[32];
+    int ns = 0;
+    for (KThread *t = g_threads; t && ns < 32; t = t->anext)
+        if (t->started && !t->finished) { memset(&s[ns], 0, sizeof s[ns]); s[ns++].t = t; }
+    for (int i = 0; i < NS; i++) {
+        usleep(100000);
+        for (int k = 0; k < ns; k++) {
+            KThread *t = s[k].t;
+            if (t->wait_kind != WAIT_NONE || t->in_sync_wait) continue;
+            uint64_t pc = t->cpu.pc, lr = t->cpu.x[30];
+            int d = 0;
+            while (d < s[k].nd && !(s[k].pc[d] == pc && s[k].lr[d] == lr)) d++;
+            if (d == s[k].nd) {
+                if (d >= MAXD) { s[k].other++; continue; }
+                s[k].pc[d] = pc, s[k].lr[d] = lr, s[k].nd++;
+            }
+            s[k].n[d]++;
+        }
+    }
+    for (int k = 0; k < ns; k++) {
+        int tot = s[k].other;
+        for (int d = 0; d < s[k].nd; d++) tot += s[k].n[d];
+        if (!tot) continue;  // (waiting in the kernel the whole time)
+        LOG("%s sample thread %llu: running in %d of %d samples, %d distinct (pc, lr)%s:", prefix, (unsigned long long)s[k].t->id, tot, NS,
+            s[k].nd + (s[k].other ? 1 : 0), s[k].other ? " (more than 6)" : "");
+        for (int d = 0; d < s[k].nd; d++) LOG(" %llx/%llx x%d", (unsigned long long)s[k].pc[d], (unsigned long long)s[k].lr[d], s[k].n[d]);
+        LOG("\n");
+    }
+}
 static bool (*hang_check_fn)(uint64_t limit_ns, char *why, size_t n);
 static void (*hang_state_fn)(const char *prefix);
 void kernel_hang_hooks(bool (*check)(uint64_t limit_ns, char *why, size_t n), void (*state)(const char *prefix)) {
@@ -1078,6 +1112,7 @@ static void *hang_watch(void *arg) {
         void (*state)(const char *) = __atomic_load_n(&hang_state_fn, __ATOMIC_ACQUIRE);
         if (state) state("[hang]");
         kernel_dump_threads("[hang]");
+        hang_sample_threads("[hang]");
         LOG("[hang] =====\n");
         dumps++;
     }
