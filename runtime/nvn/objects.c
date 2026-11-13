@@ -832,7 +832,12 @@ extern void vi_start_vsync_clock(void);  // runtime/hle/vi.c
 static void wait_swap_interval(int interval) {
     vi_start_vsync_clock();
     static uint64_t last;  // (the vsync count of the previous present)
+#ifdef GAME_TAIKO
+    extern uint64_t taiko_vsync_period_ns(void);  // (runtime/taiko/rate.c: 60 Hz, or 120 by the setting)
+    const uint64_t period = taiko_vsync_period_ns();
+#else
     const uint64_t period = 16666667;
+#endif
     uint64_t target = last + (uint64_t)(interval > 0 ? interval : 1);
     for (;;) {
         uint64_t cnt = __atomic_load_n(&g_vsync_count, __ATOMIC_ACQUIRE);

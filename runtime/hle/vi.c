@@ -16,7 +16,12 @@ uint64_t g_native_window;
 
 static void *vsync_thread(void *arg) {
     (void)arg;
+#ifdef GAME_TAIKO
+    extern uint64_t taiko_vsync_period_ns(void);  // (runtime/taiko/rate.c: 60 Hz, or 120 by the setting)
+    const uint64_t period = taiko_vsync_period_ns();
+#else
     const uint64_t period = 16666667;
+#endif
     plat_thread_realtime(period);
     plat_thread_perf_core(PLAT_PERF_VSYNC);
     uint64_t next = plat_now_ns();

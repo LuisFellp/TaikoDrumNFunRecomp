@@ -25,7 +25,7 @@ void launcher_run(const char *root) {
     fprintf(stderr, "[main] the Taiko build has no start screen: run with --play <folder holding exefs and romfs>\n");
     exit(3);
 }
-void rando_boot(void) {}
+void rando_boot(void) { extern void taiko_rate_boot(void); taiko_rate_boot(); }  // (the update rate: runtime/taiko/rate.c)
 const char *rando_seed_dir(void) { return NULL; }
 bool rando_romfs_override(const char *path, char *out, size_t cap) { (void)path, (void)out, (void)cap; return false; }
 void menu_sfx_set_game_dir(const char *dir) { (void)dir; }

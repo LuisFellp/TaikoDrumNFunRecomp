@@ -45,6 +45,7 @@ const char *touch_control_name(int i) {
 Settings g_settings = {
     .aspect = ASPECT_UNLOCKED,
     .fullscreen = false,
+    .taiko_hz = 60,
     .volume = 1.0f,
     .reverb = true,
     .movie_audio = true,
@@ -219,6 +220,7 @@ void settings_load(void) {
         if (fields != 2) continue;
         if (!strcmp(key, "aspect")) g_settings.aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
+        else if (!strcmp(key, "taiko_hz")) g_settings.taiko_hz = atoi(val);
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "audio_output")) {
             g_settings.audio_out = AUDIO_OUT_STEREO;
@@ -370,6 +372,7 @@ void settings_save(void) {
     fprintf(f, "# LAS Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
+    fprintf(f, "taiko_hz = %d\n", g_settings.taiko_hz);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "audio_output = %s\n", k_audio_out_keys[g_settings.audio_out == AUDIO_OUT_51]);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
