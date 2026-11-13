@@ -532,6 +532,7 @@ def write_if_changed(path, text):
 
 
 def main():
+    global HOOKS, PATCHES
     ap = argparse.ArgumentParser()
     ap.add_argument('name')
     ap.add_argument('nso')
@@ -556,9 +557,11 @@ def main():
     t0 = time.time()
     m = Module(args.name, args.nso, args.base, args.simd)
     if args.name == 'main' and args.game == 'taiko':
-        print(f'main: Taiko profile (build {m.nso.build_id[:16]}), no patches', file=sys.stderr)
+        import patches_taiko
+        patches_taiko.check_build(m.nso.build_id)
+        HOOKS, PATCHES = patches_taiko.HOOKS, patches_taiko.PATCHES
+        print(f'main: Taiko profile (build {m.nso.build_id[:16]}), {len(PATCHES)} patch(es): tools/patches_taiko.py', file=sys.stderr)
     elif args.name == 'main':
-        global HOOKS, PATCHES
         import game_addresses
         try:
             version = game_addresses.select_build_id(m.nso.build_id)

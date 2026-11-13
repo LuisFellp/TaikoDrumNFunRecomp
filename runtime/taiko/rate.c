@@ -52,3 +52,56 @@ void taiko_rate_boot(void) {
     LOG("[taiko] play clock step %.10f ms (was 16.666754645)\n", v);
     taiko_lumen_scale = 0.5f;
 }
+
+// Optional probe, called by the Lumen patch before the accumulator add (LARECOMP_TAIKO_LUMEN_LOG=<file>): each movie's own
+// clock (the ms the movie reports, +0xa0 of its state) against the wall clock, summarised every 5 s. At the right rate every
+// fixed-rate movie reads 1.0 whatever the update rate; the tempo-synced ones read the same as at 60 Hz.
+#include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+typedef struct { uint64_t key, n, w0, w1; float t0, t1; } MovieAgg;
+#define NMOV 16384
+static MovieAgg g_mov[NMOV];
+
+static uint64_t probe_now_ns(void) {
+#ifdef _WIN32
+    static LARGE_INTEGER f;
+    LARGE_INTEGER t;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return (uint64_t)((double)t.QuadPart * 1e9 / (double)f.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
+#endif
+}
+
+void taiko_lumen_probe(Cpu *c) {  // x8 = &state->accumulator (+0x9c): the movie's ms clock is the float after it
+    static const char *path;
+    static int init;
+    if (!init) { path = getenv("LARECOMP_TAIKO_LUMEN_LOG"); init = 1; }
+    if (!path || !*path) return;
+    uint64_t key = c->x[8] - 0x9c, w = probe_now_ns();
+    float t = *(float *)(uintptr_t)(c->x[8] + 4);
+    uint32_t i = (uint32_t)((key >> 4) * 2654435761u) % NMOV;
+    for (int k = 0; k < NMOV; k++, i = (i + 1) % NMOV) {
+        if (g_mov[i].key == key) break;
+        if (!g_mov[i].key) { g_mov[i].key = key; g_mov[i].w0 = w; g_mov[i].t0 = t; break; }
+    }
+    if (g_mov[i].key == key) { g_mov[i].n++; g_mov[i].w1 = w; g_mov[i].t1 = t; }
+    static uint64_t last;
+    if (w - last > 5000000000ull) {
+        last = w;
+        FILE *f = fopen(path, "w");
+        if (!f) return;
+        fprintf(f, "movie updates wall_ms movie_ms speed(movie_ms/wall_ms)\n");
+        for (int j = 0; j < NMOV; j++) {
+            if (!g_mov[j].key || g_mov[j].n < 2) continue;
+            double wm = (double)(g_mov[j].w1 - g_mov[j].w0) / 1e6, mm = (double)(g_mov[j].t1 - g_mov[j].t0);
+            fprintf(f, "%llx %llu %.1f %.1f %.3f\n", (unsigned long long)g_mov[j].key, (unsigned long long)g_mov[j].n, wm, mm, wm > 0 ? mm / wm : 0.0);
+        }
+        fclose(f);
+    }
+}
