@@ -1,0 +1,159 @@
+@AGENTS.md
+
+# Taiko Drum 'n' Fun recomp: project rules (set by the user, 2026-11-13)
+
+## Goal
+Native 120 Hz: the logic, the note judgment, the note scroll and the animations update 120 times a second for real.
+Not 60 Hz with extra frames on top.
+
+## Fixed rule (not negotiable)
+No technique that generates, interpolates, extrapolates or duplicates frames: frame generation, interpolation between
+states, reprojection, frame doubling, motion smoothing, or rendering at 120 over a 60 Hz simulation with a blend.
+Do not propose any of them either, as an "intermediate step", a "fallback" or "for now".
+
+Clarification (user, 2026-11-13):
+- FORBIDDEN: anything that WAITS for a future frame or state (frame generation, interpolation between simulated
+  states, reprojection).
+- ALLOWED: evaluating animation authored by the artists at a fractional time (the tween between keyframes that are
+  already in the data). That adds no latency.
+
+Why: it is a rhythm game. Interpolation needs the next frame, so it delays the image by at least one simulation frame
+(~16.7 ms at 60 Hz), against the audio and the input; the "Good" window is a few tens of ms. The artifacts seen came
+from that. 120 Hz is wanted to lower latency.
+
+If native 120 Hz turns out not to be feasible: STOP, give the concrete evidence (address, code, what blocks) and wait
+for the user's decision. Do not implement an alternative on your own.
+
+The existing `-Smooth` / `-Grid` switches of `play_taiko.ps1` (LAS Frame Generation, extrapolate mode) fall under this
+rule: off by default, not to be used, extended or recommended.
+
+## Phases (each ends with a stop and the user's OK)
+1. Research of existing tools and work (web, GitHub), without touching the binary. Short report: link, what it is,
+   relation to frame rate / timing, what can be reused, and what was NOT found. No invented project names.
+2. Read-only analysis (REA): main loop and how it measures time; time constants (60.0f, 1/60, 16666 us, 0x3C, swap
+   interval, IsFixedFramerate) with addresses; where the judgment reads time (audio position, real clock or frame
+   count); every per-frame system classified (logic/judgment, note scroll, Lumen timelines, .nusktb character
+   animation, effects, input) and whether its rate can be doubled cleanly. Table + conclusion. No patch.
+3. Patch, only after approval: minimal, documented, one at a time, each reversible. The judgment keeps the same
+   windows IN MILLISECONDS as at 60 Hz (values shown before and after). Validation: a whole song in sync with the
+   audio; characters and effects at normal speed (the "super fast characters" bug); input-to-image latency at 60 Hz
+   against 120 Hz.
+
+## General
+- Never write to the original dump; work on a copy.
+- Always separate what is PROVEN (address, code read) from what is a HYPOTHESIS.
+- Engine facts and leads: docs/TAIKO_STATUS.md and the notes below.
+
+## Confirmed facts (from the user, 2026-11-13)
+- "NS1" is this game: Taiko no Tatsujin: Nintendo Switch Version / Drum 'n' Fun. NS2 = Rhythm Festival, which is Unity.
+  Confirmed by a community mod developer (cainan-c, author of "Taiko no Tatsujin - Song Conversion Tool", which supports
+  NS1 and PS4) and by the Japanese fumen wiki.
+- NS1's engine: Bandai Namco's NU library, the same as Drum Session (PS4) and Nijiiro. Main evidence: the `nu::` / `nufw`
+  classes found in the binary.
+- The English Wikipedia says "Unity" for Drum 'n' Fun. That is WRONG (a mix-up with Rhythm Festival): ignore it.
+- The Nijiiro arcade runs at 120 fps natively since March 2020 (Famitsu, 4Gamer, GAME Watch). Whether NS1's 2018 code
+  has that path is what phase 2 has to show.
+
+## Phase 2 findings (2026-11-13; read-only, on a scratchpad copy of `main`; guest addresses, main at 0x7000000000)
+Tools: capstone scripts + Ghidra 12 headless with JDK 21 (REA cannot decompile this target on Windows: its Ghidra
+provider takes PE only). RTTI class names are present (`App::...`, `TaikoCore::...`) although symbols are stripped.
+
+PROVEN (code read):
+- Play clock, `App::EnsoGameManager` update `FUN_70001d9870` (also `FUN_70001db1f0`): `frames(+0x5a0) += 1;
+  frameTime(+0x598) = frames * 16.666754645` (double at 0x70007991b0, used only at 70001da624 / 70001da64c / 70001db2e8 /
+  70001db4cc); `soundTime = base(+0x590) + sound->vtbl[0x80]() * 1.00000641701` (0x70007992d8);
+  `acc += soundTime - frameTime`; every 10 updates, or when soundTime jumps over 22.1 (0x7000799248), `offset(+0x5a8) =
+  acc / n`; `playTime(float) = frameTime + offset`. So: a fixed step per update (ms), pulled to the audio position.
+- That playTime goes to `App::TaikoCorePlayer` update `FUN_7000252270` and then `TaikoCore` update `FUN_70006b1e70(float
+  time, core)` (time -= note adjust at core+0x64968). The judgment (`FUN_70006b7f50`) compares float times:
+  `time <= noteTime + window`.
+- Timing windows: the fumen loader `FUN_70006b3390` copies the header's GOOD / OK / BAD floats raw (first non-zero of the 36
+  triples) into the player block (+0x28 / +0x2c / +0x30, again at +0x34..+0x3c). No conversion to frames.
+- Lumen timelines, movie update `FUN_7000645ac8`: `acc(+0x9c) += fileRate; while (acc >= rate(+0x98)) { acc -= rate;
+  advance one frame; time_ms(+0xa0) += 1000 / fileRate }`. `rate` is set by `FUN_7000645a7c` (wrapper `FUN_70001f3da0`);
+  at creation it is copied from the file. Frames per update = fileRate / rate. Callers set 60.0 when the movie's script
+  method `IsFixedFramerate` is true, else 5400 / x (a tempo sync).
+- Input is read inside the update (`FUN_70000bf270`, `nn::hid::GetNpadState`), not on a timer. The only periodic timer
+  thread is the controller vibration (`nn::hid::VibrationNode::Update`).
+- Audio is mixed on its own thread (`FUN_70002ec280`, `GetReleasedAudioOutBuffer`), independent of the frame rate.
+- No 1/60, 16.6667 or 16666 constants anywhere else; 60.0f only in the Lumen wrapper (0x7000041b98, 0x7000041c3c,
+  0x70000420b4, 0x70000cd230); the 120.0f sites are a default tempo in TaikoCore's play state, not a frame rate.
+- The game has no frame limiter of its own: its pace is the present (it ran 2.75x too fast unpaced at 165 Hz).
+
+NOT analysed yet (unknown, not assumed): how the note scroll reads the time for drawing; the skeleton animation
+(`.nusktb`) and effect / particle step; the mini-game's clock (`FUN_70000dc690`); the menus' logic.
+Web: the content of JConfig's "144 FPS patch" for Nijiiro was not found anywhere. TaikoArcadeLoader only forces the
+Present sync interval to 0 (JPN39: 0x14064C7E9, JPN08: 0x140517339) and adds a software limiter (`fpslimit = 120`).
+Fumen (vivaria/tja2fumen, MIT): 520-byte header, bytes 0-431 = 36 x (GOOD, OK, BAD) float32; Hard/Oni 25.025 / 75.075 /
+108.442, Easy/Normal 41.708 / 108.442 / 125.125; measure offsets in ms.
+
+## Pre-phase-3 checklist (user, 2026-11-13) - state when the session's usage limit was reached
+Done:
+- Step constant 0x70007991b0 is a DOUBLE, bits 0x4030aab06eb2bb29 = 16.666754645 ms. Exact half = exponent - 1 =
+  0x4020aab06eb2bb29 = 8.3333773225 ms. Its 4 uses are all time: 70001da624 and 70001da64c multiply the frame count by
+  it; 70001db2e8 and 70001db4cc divide a time by it to get the frame count back (resync). The audio correction's
+  period is counted in updates (`n % 10`): at 120 Hz it would average over 83 ms instead of 167 ms; its jump limit is
+  22.1 in ms.
+- PS4 reference patch: not public. Full trees (354 paths each) of illusionyy/PS-Game-Patch (the former
+  illusion0001/GoldHEN repository) and of cainan-c's fork (main) hold no Taiko / Drum file; nothing in cainan-c's other
+  repositories mentions it.
+- The play-screen classes are known by RTTI: App::EnsoGraphicNote (vtable 0x7000d0c558, functions 0x7000229e40..,
+  big ones 0x700022a370 and 0x700022b8a0), EnsoGraphicLane (0x7000222d00..), EnsoGraphicLaneHit (0x7000224a20..),
+  EnsoGraphicRenda, EnsoDonAnimation, EnsoGraphicDancer. Decompiled to scratchpad decomp/gnote.c but NOT read yet.
+Left: (1) how notes, lane and hit effects are drawn (read gnote.c); (4) whether Lumen data holds tweens or baked
+frames, and whether one rate value can be set to 120; (5) the pacing plan; (6) .nusktb / effects, mini-game clock
+(FUN_70000dc690), then the empirical 120 Hz test on a copy. No patch applied.
+
+## Known so far (proven by reading the dump's `main`, read-only)
+- Engine: Bandai Namco's "NU" framework (`nufw`, `nu::` classes, boost 1.59), UI "Lumen" (`.nulstb`), skeletons
+  `.nusktb`, audio `nus3`. Same family as Taiko Drum Session (PS4), NS1 and the Nijiiro arcade. Not Unity.
+- `main` is stripped (19 symbols): names come from strings only.
+- Code that references strings (guest addresses, main at 0x7000000000): `IsFixedFramerate` 0x7000042084,
+  `SetNoteAdjust` 0x7000116a38 / 0x7000116b0c, `UpdateNoteAdjust` 0x7000117ecc, `getTime` 0x700065b480.
+- The logic advances one fixed step per presented frame: unpaced it ran 2.75x too fast on a 165 Hz display.
+- Hypothesis: `IsFixedFramerate` / `getTime` may belong to Lumen's script layer, not to the engine loop.
+
+## Pre-phase-3 update (2026-11-13, later)
+PROVEN: mini-game clock `FUN_70000d2540` is the same model as the main one: `t(+0x94) += float 16.6667` (0x7000797b34, a
+separate FLOAT constant, NOT the double at 0x70007991b0) per update, audio correction every 10 updates (`n%10`) or jump >23.0;
+the result goes to `*(state+0x19c)` read by `FUN_70000d1fd0`. So a 120 Hz patch needs this second constant too.
+PROVEN (empirical, in-memory research switches in runtime/taiko/ratetest.c, hidden+muted): with LARECOMP_TAIKO_HZ=120 +
+LARECOMP_TAIKO_STEP=half the game boots and presents ~117 fps (60 Hz baseline: 60.0 fps). NOT characterized: at the same wall
+time (25 s) the scenes differ (60 Hz: tutorial screen; 120 Hz: intro/title art), runs are not deterministic, so "what runs 2x
+fast" is still open and needs a controlled test (same input script, same scene).
+
+## Pre-phase-3 results (2026-11-13, evening) - research on the in-memory copy, nothing permanent
+Research tooling (all off by default; `runtime/taiko/ratetest.c`, `#ifdef GAME_TAIKO` hooks in input.c, device.c, record.c,
+vi.c, objects.c; plus UNCOMMITTED hand injections in the git-ignored generated/main/main_{150,261,344,382,466,477}.c made by
+scratchpad/inject_trace.py, originals in scratchpad/orig_gen: regenerate to drop them). Env switches: LARECOMP_TAIKO_HZ,
+_STEP=half, _MINI=half, _LUMEN=half, _TRACE=<prefix>, _LAT=1, _CALIB=<n>. Scripts: scratchpad trace_test.ps1, boot_test.ps1,
+pm_run.ps1, analyze.py.
+PROVEN (numbers):
+- 60 Hz: 60.00 updates/s, play clock / wall = 1.0000. 120 Hz + STEP=half + LUMEN=half (with muted audio): 120.00 updates/s,
+  1.0000, step 8.3334 ms, 53 Lumen movies with the SAME speed histogram as 60 Hz (44 at 1.0x, 8 at 1.85x = BPM-synced,
+  1 at 0.35x): nothing at 2x. Without the halving the same run gave 1.9973x. Audio pull (offset): 60 Hz -6.3..+12.4 ms,
+  120 Hz -1.5..+3.5 ms.
+- The 117 fps seen before was my own screenshot hook (a ~60 ms stall every 250 frames), not the pacing.
+- Constants (rule: halve only advance per update; durations/tolerances/windows in ms stay):
+  0x70007991b0 double: DIVIDE (frames x step). 0x7000797b34 at 0x70000d25b4/d25d0 (mini-game clock): DIVIDE (code).
+  0x7000797b34 at 0x70000a9940/0x700024dec0: KEEP (1-frame tolerance in ms). 0x7000797b10/c80 (+-8.34 beat window): KEEP.
+  0x7000797c4c 33.3 (FUN_70006b8700): KEEP (upper tolerance in ms of a note-selection window). 0x7000797ca4 (16.68, mini-game
+  start): DIVIDE (hypothesis: one step of lead). 0x7000797b34 at 0x7000107d44 (calibration measurement, counts updates):
+  DIVIDE (hypothesis), 0x7000797c00: undecided. 0x7000797c84 / bec (+-4.16668 ms): KEEP, PROVEN: forcing the saved adjust
+  to -8 gives +33.3334 ms at both 60 and 120 Hz; +8 gives -33.3334 ms at 120 Hz (60 Hz run hung at boot, to repeat).
+  The conversion f_70001d9610 (saved int x 4.16668 ms -> ms, handed to f_70002525c0) is rate independent.
+  0x7000797ca8 (-1/60 s, FUN_70002ddc00): animation evaluated at an absolute time, undecided/likely keep.
+- Lumen: 60.0 (IsFixedFramerate) and 5400/bpm both mean "frames per update = fileRate / value": one patch at the accumulator
+  0x7000645c8c (add fileRate/2) covers every movie. Format: LMB frame/placeObject records per frame; no tween/ease tag found:
+  hit effects / lane_hit look frame-stepped (not proven). Optional Phase 3 item (user): interpolate transforms between two
+  consecutive authored frames (the next frame is in the file) where there is no discontinuity; not implemented.
+- Latency input -> vkQueuePresentKHR (menu, scripted random-time presses, n~130): 60 Hz mean 14.37 ms (p95 25.2), 120 Hz mean
+  9.34 ms (p95 17.1). Display scan-out not measured: PresentMon 2.6.0 (GameTechDev, unelevated) lost the target in 3 of 4
+  captures; the one capture showed "Composed: Flip" (DWM composition, windowed) with display metrics NA. Needs an elevated run.
+- 39 ms peak: scene transition with 83 MB of texture uploads (menu); none in 112 s of music at 120 Hz (max interval 16.7 ms).
+- Boot hang: 60 Hz 0/10 (+1 earlier), 120 Hz 1/10 (+2 earlier). All hang reports have the same shape (cp60 at 60 Hz too): 10
+  worker threads idle on condvars for 30 s, main thread (80) busy in an sdk mutex path on mutex 7151007118 while thread 86
+  waits on its condvar 7151007124; thread 88 is a 16 ms polling loop (f_70002998d0: SleepThread 16 then checks a flag). So
+  it is NOT a frame- or vblank-counted timeout; looks like a lost wakeup / mutex-condvar race in the runtime (unfixed).
+Still open: mini-game start-to-first-beat comparison (needs the mini-game scene: the user plays it once per rate with
+LARECOMP_TAIKO_TRACE, or gives the menu sequence), the calibration measurement screen, PresentMon elevated, .nusktb timing.

@@ -81,6 +81,10 @@ static uint64_t stat_pace_over;
 static bool hold_30(bool on) {
     static bool held;
     static uint8_t saved;
+#ifdef GAME_TAIKO
+    (void)on, (void)saved;  // (a Link's Awakening game-manager flag: Taiko has no such mode to hold)
+    return held = false;
+#endif
 #ifdef PACE_TEST  // (tools/test_pace.c: a simulated game manager)
     extern uint64_t pace_test_game_mgr;
     uint64_t fw = pace_test_game_mgr;

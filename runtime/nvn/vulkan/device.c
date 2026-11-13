@@ -1542,6 +1542,7 @@ static void ip_log(void) {
     memset(ip_not_made, 0, sizeof ip_not_made);
     ip_log_last = now;
 }
+static const char *ip_mid_path;  // (research: LARECOMP_EXTRAP_SHOT, a window image of one in-between)
 static void ip_present_mid(TexBackend *b) {  // an in-between in b (the game's image), placed as the last image
     static const float black[4] = {0, 0, 0, 1};
     extern bool vk_ip_mid;  // (exec.c: its GPU time is the in-between's)
@@ -1551,7 +1552,8 @@ static void ip_present_mid(TexBackend *b) {  // an in-between in b (the game's i
         vk_present_draw(cb, b, ip_place.vx, ip_place.vy, ip_place.vw, ip_place.vh, ip_place.pv);
         menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
         ip_space();
-        vk_frame_end(NULL);
+        vk_frame_end(ip_mid_path);
+        ip_mid_path = NULL;
     }
     vk_ip_mid = false;
 }
@@ -1660,6 +1662,137 @@ static int ip_mids(TexBackend *b, uint64_t frame) {  // (the in-betweens shown)
     return made;
 }
 
+// Frame Generation, extrapolate mode (LARECOMP_INTERP_MODE=extrapolate): the game's own image is presented first, with
+// nothing held back (its latency is that of no Frame Generation at all), and the refreshes after it - until the next
+// frame's work reaches the render thread - show this frame's motion carried on (t = 1 + k refreshes / the game's
+// interval; interp_prepare only carries on what was already moving at a constant speed).
+extern bool rq_newer_item(void);
+static bool ip_extrap_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_INTERP_MODE"); on = e && !strcmp(e, "extrapolate"); }
+    return on;
+}
+// The images shown are one per refresh, back to back (ip_space), so image number i is on screen at i refresh periods
+// from the first: a frame's image is late by however far its arrival fell from the refresh grid - up to a refresh
+// (6 ms at 165 Hz) - and a straight-ahead image 60 times a second that is late by a different amount each time is what
+// is felt as an uneven pace. Each image therefore shows the motion of its own place on the grid: position = i * (refresh
+// period / game interval) - phase, the phase being the earliest the frames have arrived on the grid lately (the
+// frame's image then needs no carrying on, a later one carries on by that much). Own image: t = 1 + d; its k-th
+// in-between: t = 1 + d + k periods.
+static struct {
+    bool ok, own;                 // (ok: this frame is being extrapolated; own: its own image is a replay, to be put back)
+    double hz, interval_ns, q;    // (refresh rate, the game's frame interval, frames per refresh period)
+    double d;                     // (frames: how far the frame's own image is carried on)
+    uint64_t img;                 // (images presented, counted in extrapolate mode)
+} ex;
+static FILE *ip_jl;               // (LARECOMP_JUDDER_LOG=<file>: "time_ns frame position" per image, the time taken as its present
+static double ip_own_pos;         // returns (the images go out one a refresh) - tools/judder.py)
+static uint64_t ip_own_frame;
+static void ip_jlog(double pos, uint64_t frame) {
+    if (ip_jl && ex.hz) fprintf(ip_jl, "%llu %llu %.4f\n", (unsigned long long)plat_now_ns(), (unsigned long long)frame, pos);
+}
+// LARECOMP_EXTRAP_SHOT_EVERY=<n>,<from>,<to> (research): every n frames, the game's own image of that frame (build/own_<frame>.png),
+// the in-between after it (mid_<frame>.png) and the next frame's own image - one pose against the one in between
+static const char *ip_own_path;
+static char ip_own_buf[64];
+static int ip_every(long frame) {  // 1: the frame is one to save, 2: the one after it
+    static long n = -1, from, to;
+    if (n < 0) { n = 0; const char *e = getenv("LARECOMP_EXTRAP_SHOT_EVERY"); if (e) sscanf(e, "%ld,%ld,%ld", &n, &from, &to); }
+    return n > 0 && frame >= from && frame <= to ? frame % n == 0 ? 1 : frame % n == 1 ? 2 : 0 : 0;
+}
+// Before a frame's own image is drawn: the interval, the refresh rate and the carry-on d; a replay of the frame at 1 + d
+// is made into b for the image when d is worth it (ip_extrap_end puts the game's own image back).
+static void ip_extrap_begin(TexBackend *b, uint64_t frame) {
+    static uint64_t prev_ns, last_frame;
+    static double phi[120];
+    static int nphi, iphi;
+    uint64_t now = plat_now_ns();
+    ex.ok = ex.own = false;
+    ip_hz = 0;
+    if (prev_ns && now > prev_ns) {
+        double dt = (double)(now - prev_ns);
+        ex.interval_ns = ex.interval_ns > 0 && dt < 4 * ex.interval_ns ? ex.interval_ns + (dt - ex.interval_ns) * 0.1 : dt;
+    }
+    prev_ns = now;
+    if (!ip_jl) { static int init; if (!init) { init = 1; const char *e = getenv("LARECOMP_JUDDER_LOG"); if (e) ip_jl = fopen(e, "w"); } }
+    if (!rq_on() || ex.interval_ns <= 0 || ex.interval_ns > 50e6 || !ip_place.ok || !b || !b->image || b->depth > 1 || b->layers > 1) return;
+    SDL_DisplayID did = SDL_GetDisplayForWindow(window);
+    const SDL_DisplayMode *dm = did ? SDL_GetCurrentDisplayMode(did) : NULL;
+    static double hz_env = -1;
+    if (hz_env < 0) hz_env = getenv("LARECOMP_INTERP_HZ") ? atof(getenv("LARECOMP_INTERP_HZ")) : 0;
+    double hz = hz_env > 0 ? hz_env : dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60;
+    ip_rate = hz;
+    if (hz < 100) return;
+    ip_hz = ex.hz = hz;
+    ex.q = 1e9 / hz / ex.interval_ns;
+    ex.img++;  // (this frame's own image)
+    // the phase: the earliest this frame's place on the grid has been over the last 120 frames
+    double ph = (double)ex.img * ex.q - (double)frame;
+    if (frame != last_frame + 1) nphi = iphi = 0;
+    last_frame = frame;
+    double lo = ph;
+    for (int k = 0; k < nphi; k++) lo = fmin(lo, phi[k]);
+    if (nphi && ph - lo > 1.5 * ex.q) nphi = iphi = 0, lo = ph;  // (images were dropped or not counted: the grid is found again)
+    phi[iphi] = ph, iphi = (iphi + 1) % 120, nphi = nphi < 120 ? nphi + 1 : 120;
+    static int off = -1;
+    // LARECOMP_EXTRAP_GRID=1: on. Off by default: the judder log (tools/judder.py) cannot tell the two apart (1.89 ms against
+    // 1.91 ms, 165 Hz): its times are those of presents the software paces itself, so the lateness of an image against
+    // the display's own refresh is not in it. Felt difference: play_taiko.ps1 -Smooth -Grid against -Smooth.
+    if (off < 0) off = !(getenv("LARECOMP_EXTRAP_GRID") && atoi(getenv("LARECOMP_EXTRAP_GRID")));
+    ex.d = off ? 0 : fmin(fmax(ph - lo, 0.0), ex.q);
+    ex.ok = true;
+    static int own_mask = -1;  // LARECOMP_EXTRAP_OWN=<0|1|2|3>: which own images are saved (1: the frame's, 2: the next one's)
+    if (own_mask < 0) own_mask = getenv("LARECOMP_EXTRAP_OWN") ? atoi(getenv("LARECOMP_EXTRAP_OWN")) : 3;
+    if (ip_every((long)frame) & own_mask) snprintf(ip_own_buf, sizeof ip_own_buf, "build/own_%ld.png", (long)frame), ip_own_path = ip_own_buf;
+    if (ex.d < 0.04 || !interp_replays_allowed(frame, total_frames, now) || !interp_replay_lock()) { ip_own_pos = 0, ip_own_frame = frame; return; }
+    if (ip_hold(b, false)) {
+        extern void renderer_interp_replay(void);
+        if (interp_prepare((float)(1.0 + ex.d))) { renderer_interp_replay(); ex.own = true; ip_own_pos = ex.d, ip_own_frame = frame; return; }
+        ip_hold(b, true);
+    }
+    interp_replay_unlock();
+    ip_own_pos = 0, ip_own_frame = frame;
+}
+static void ip_extrap_end(TexBackend *b) {  // (the own image is drawn: the game's own image goes back into b)
+    if (ex.ok) ip_jlog(ip_own_pos, ip_own_frame);
+    if (!ex.own) return;
+    ip_hold(b, true);
+    interp_replay_unlock();
+    ex.own = false;
+}
+static int ip_extrap(TexBackend *b, uint64_t frame) {
+    if (!ex.ok) return 0;
+    uint64_t now = plat_now_ns();
+    if (!interp_replays_allowed(frame, total_frames, now)) { ip_not_made[IP_NOT_ALLOWED]++; return 0; }
+    if (!interp_replay_lock()) { ip_not_made[IP_LOCKED]++; return 0; }
+    int made = 0;
+    if (ip_hold(b, false)) {
+        extern void renderer_interp_replay(void);
+        double period = 1e9 / ex.hz;
+        for (int k = 1; k <= 7; k++) {
+            if (rq_newer_item() || rq_game_waiting()) break;  // (the next frame's work is here: it goes first)
+            double t = 1.0 + ex.d + k * period / ex.interval_ns;
+            if (t > 2.0 || !interp_prepare((float)t)) break;
+            { static long mid_at = -1; if (mid_at < 0) mid_at = getenv("LARECOMP_EXTRAP_SHOT") ? atol(getenv("LARECOMP_EXTRAP_SHOT")) : 0;
+              if (mid_at && (long)frame + 1 >= mid_at && k == 1) ip_mid_path = "build/mid.png", mid_at = 0;
+              // LARECOMP_EXTRAP_SHOT_EVERY=<n>,<from>,<to>: one in-between every n frames (research: finding a screen)
+              static long ev_n = -1, ev_from, ev_to; static char ev_path[64];
+              if (ev_n < 0) { ev_n = 0; const char *e = getenv("LARECOMP_EXTRAP_SHOT_EVERY"); if (e) sscanf(e, "%ld,%ld,%ld", &ev_n, &ev_from, &ev_to); }
+              if (ev_n > 0 && k == 1 && (long)frame >= ev_from && (long)frame <= ev_to && (long)frame % ev_n == 0 && !ip_mid_path)
+                  snprintf(ev_path, sizeof ev_path, "build/mid_%ld.png", (long)frame), ip_mid_path = ev_path; }
+            renderer_interp_replay();
+            ip_present_mid(b);
+            ex.img++;
+            ip_jlog(t - 1.0, frame);
+            made++;
+        }
+        ip_hold(b, true);
+        if (!made) ip_not_made[IP_NOT_PREPARED]++;
+    } else ip_not_made[IP_NO_HOLD]++;
+    interp_replay_unlock();
+    return made;
+}
+
 // The GPU side of a present (the render thread when it's on, rqueue.c): the present pass, the overlay, shots.
 // frame: the number of this present (the game thread's frame when it was queued).
 void backend_present_now(NvnTexture *t, uint64_t frame) {
@@ -1672,6 +1805,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     // Its GPU time is counted, and the window image's submission's from after its wait (exec.c gpu_timer_add)
     renderer_submit();
     pp_mark(PP_SUBMIT);
+    bool ex_pending = false, ex_blend = false;  // (extrapolate mode: the in-betweens follow the frame's own image)
     {   // frame interpolation (runtime/nvn/interp.c): the frame's draws matched with the previous frame's and logged,
         // and with it on, its in-betweens presented (ip_mids)
         bool repeat = rq_on() ? rq_present_is_repeat() : direct_repeat;
@@ -1684,17 +1818,23 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
                 memset(ip_not_made, 0, sizeof ip_not_made);
             }
             bool blend = interp_frame_end(want != INTERP_OFF);
-            if (want == INTERP_ON) {
-                if (blend) interp_note_images(ip_mids(b, frame));
-                else ip_not_made[IP_NO_BLEND]++, interp_note_images(0);
+            if (want == INTERP_ON && ip_extrap_on()) {
+                ex_pending = true, ex_blend = blend;
+            } else {
+                if (want == INTERP_ON) {
+                    if (blend) interp_note_images(ip_mids(b, frame));
+                    else ip_not_made[IP_NO_BLEND]++, interp_note_images(0);
+                }
+                interp_frame_rotate();
+                if (want != INTERP_OFF) interp_log_stats();
+                if (want == INTERP_ON) ip_log();
+                else ip_restart = true, ip_hz = ip_rate = 0;  // (off: the next on starts fresh)
             }
-            interp_frame_rotate();
-            if (want != INTERP_OFF) interp_log_stats();
-            if (want == INTERP_ON) ip_log();
-            else ip_restart = true, ip_hz = ip_rate = 0;  // (off: the next on starts fresh)
         }
     }
     static const float black[4] = {0, 0, 0, 1};
+    if (ex_pending && ex_blend) ip_extrap_begin(b, frame);  // (the frame's own image may be carried on a little)
+    else ex.ok = ex.own = false;
     uint64_t t0 = SDL_GetTicksNS();
     bool have = vk_frame_begin(black);
     pp_mark(PP_ACQUIRE);
@@ -1765,10 +1905,20 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
         bool shot = win_shot && (long)frame + 1 == win_shot;
         ip_space();
-        vk_frame_end(shot ? "build/window.png" : NULL);
+        vk_frame_end(shot ? "build/window.png" : ip_own_path);
+        ip_own_path = NULL;
         if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) exit_after_shot();
     } else {
         renderer_submit();
+    }
+    ip_extrap_end(b);
+    if (ex_pending) {
+        int made = have && ex_blend ? ip_extrap(b, frame) : 0;
+        if (!ex_blend) ip_not_made[IP_NO_BLEND]++;
+        interp_note_images(made);
+        interp_frame_rotate();
+        interp_log_stats();
+        ip_log();
     }
     pp_mark(PP_END);
     pp_frames++;

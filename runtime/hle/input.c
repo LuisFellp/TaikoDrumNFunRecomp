@@ -841,6 +841,19 @@ static void fill_state(Cpu *c) {
     static int nlog;
     if (nlog < 6 && (sampling % 600) == 1) { nlog++; LOG("[input] GetNpadState id %#x lr %llx\n", id, c->x[30]); }
     if (id != 0) return;  // docked: only player 1 (FullKey); Handheld stays disconnected
+    if (getenv("LARECOMP_LOG_POLL")) {  // (research: how often the game polls pad 0, and at what spacing)
+        extern uint64_t renderer_present_count(void);
+        static uint64_t last_ns, n, sum, mx, pf, win_ns; static uint64_t perframe, frames;
+        uint64_t now = plat_now_ns(), pc = renderer_present_count();
+        if (last_ns) { uint64_t d = now - last_ns; sum += d; if (d > mx) mx = d; }
+        last_ns = now; n++;
+        if (pc != pf) { frames++; perframe += 0; pf = pc; }
+        if (!win_ns) win_ns = now;
+        if (now - win_ns > 5000000000ull) {
+            LOG("[poll] %.1f polls/s, avg gap %.2f ms, max gap %.2f ms, %.1f frames/s\n", n * 1e9 / (now - win_ns), n ? sum / 1e6 / n : 0.0, mx / 1e6, frames * 1e9 / (now - win_ns));
+            n = sum = mx = frames = 0; win_ns = now;
+        }
+    }
     extern void warp_game_tick(Cpu *c);
     warp_game_tick(c);  // game main thread, once per frame: apply a queued warp
     { extern void give_item_tick(Cpu *c, uint64_t frame); extern uint64_t renderer_present_count(void);

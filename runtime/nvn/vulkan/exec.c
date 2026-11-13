@@ -996,7 +996,9 @@ typedef struct { uint64_t addr, size; } Range;
 static struct {
     RtState rt;
     bool rt_dirty;
-    NvnProgram *program;
+    NvnProgram *program;                 // what draws use: the bound stage programs, merged (bind_program_stages)
+    NvnProgram *stage_prog[6];           // the program bound to each stage (BindProgram's stage mask); NULL: none
+    NvnProgram *cs_program;              // the compute stage's program, used by dispatches
     uint8_t blend[8][8];
     uint32_t channel_mask;
     uint8_t color_state[4], ds[8], ms[0x18], poly[4];
@@ -6178,6 +6180,71 @@ static void gpl_probe_note(Pipe *pp) { (void)pp; }
 static void gpl_probe(void) {}
 #endif
 
+// ---- separable programs
+// A game may build one program per stage and bind each with its own stage mask (BindProgram(cmd, vs_program, VERTEX),
+// BindProgram(cmd, fs_program, FRAGMENT)); others bind one program with all graphics stages. Draws read st.program as
+// one program with a stage in each slot: the program itself when it supplies every stage that is bound, else a merged
+// one made once per combination of stage programs.
+typedef struct {
+    NvnProgram *src[5];
+    uint64_t code[5];
+    const uint8_t *control[5];
+    NvnProgram prog;
+    bool used;
+} MergedProgram;
+#define MERGED_SLOTS 2048
+static MergedProgram *merged_programs;
+
+static NvnProgram *merge_stage_programs(NvnProgram *const src[5]) {
+    NvnProgram *first = NULL;
+    uint32_t bound = 0;
+    for (int i = 0; i < 5; i++) {
+        if (!src[i]) continue;
+        bound |= 1u << i;
+        if (!first) first = src[i];
+    }
+    if (!first) return NULL;
+    uint32_t from_first = 0;
+    for (int i = 0; i < 5; i++) if (src[i] == first) from_first |= 1u << i;
+    if (from_first == bound && (first->stage_mask & 0x1F) == bound) return first;  // (one program supplies them all)
+
+    uint64_t h = 1469598103934665603ull;
+    for (int i = 0; i < 5; i++) h = (h ^ (uint64_t)(uintptr_t)src[i]) * 1099511628211ull;
+    if (!merged_programs) merged_programs = calloc(MERGED_SLOTS, sizeof *merged_programs);
+    MergedProgram *m = NULL;
+    for (int probe = 0; probe < 8; probe++) {
+        MergedProgram *e = &merged_programs[(h + probe) % MERGED_SLOTS];
+        if (!e->used) { m = e; break; }
+        if (!memcmp(e->src, src, sizeof e->src)) { m = e; break; }
+    }
+    if (!m) m = &merged_programs[h % MERGED_SLOTS];  // (full here: the first slot of the probe goes)
+    bool fresh = !m->used || memcmp(m->src, src, sizeof m->src) != 0;
+    for (int i = 0; i < 5 && !fresh; i++)  // (a program re-initialized at the same address with other shaders)
+        if (src[i] && (m->code[i] != src[i]->stages[i].code_addr || m->control[i] != src[i]->stages[i].control)) fresh = true;
+    if (fresh) {
+        memset(m, 0, sizeof *m);
+        memcpy(m->src, src, sizeof m->src);
+        for (int i = 0; i < 5; i++) {
+            if (!src[i]) continue;
+            m->prog.stages[i] = src[i]->stages[i];
+            m->prog.stages[i].backend = NULL;
+            m->code[i] = src[i]->stages[i].code_addr;
+            m->control[i] = src[i]->stages[i].control;
+            m->prog.stage_mask |= 1u << i;
+        }
+        m->used = true;
+    }
+    return &m->prog;
+}
+
+static void bind_program_stages(NvnProgram *p, uint32_t mask) {
+    if (!(mask & 0x3F)) mask = 0x1F;
+    for (int i = 0; i < 6; i++) if (mask & (1u << i)) st.stage_prog[i] = p;
+    st.cs_program = st.stage_prog[5];
+    st.program = merge_stage_programs(st.stage_prog);
+    if (!st.program && st.cs_program) st.program = st.cs_program;
+}
+
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     snap_reason = "compute"; snapshots_invalidate(NULL);
     if (!st.program || !gx || !gy || !gz) return;
@@ -7301,6 +7368,10 @@ static void copy_region_dims(NvnTexture *t, const TexRefRec *ref, const FormatIn
     if (!rg[4]) rg[4] = (int32_t)t->height;
     if (!rg[5]) rg[5] = 1;
     *level = ref->has_view && (ref->view.setmask & 1) ? ref->view.base_level : 0;
+    // An array's layer comes from the view (SetLayers), the region's z stays 0: Taiko fills each layer of its 2D array
+    // textures with one copy through a view of that layer. Without the base layer every copy went to layer 0 and the
+    // other layers (backgrounds, panels, illustrations) stayed empty.
+    if (ref->has_view && (ref->view.setmask & 2)) rg[2] += ref->view.min_layer;
     uint32_t wb = ((uint32_t)rg[3] + (*fi)->bw - 1) / (*fi)->bw, hb = ((uint32_t)rg[4] + (*fi)->bh - 1) / (*fi)->bh;
     *row = st.copy_row_stride ? st.copy_row_stride : (uint64_t)wb * (*fi)->bpb;
     *img = st.copy_image_stride ? st.copy_image_stride : *row * hb;
@@ -8280,7 +8351,7 @@ static void exec_list(uint64_t handle, int depth) {
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) exec_list(h[i], depth + 1);
             break;
         }
-        case CMD_BIND_PROGRAM: st.program = (NvnProgram *)(uintptr_t)r->x[0]; break;
+        case CMD_BIND_PROGRAM: bind_program_stages((NvnProgram *)(uintptr_t)r->x[0], (uint32_t)r->x[1]); break;
         case CMD_BIND_BLEND: { uint8_t *b = x; memcpy(st.blend[b[0] & 7], b, 8); break; }
         case CMD_BIND_CHANNEL_MASK: memcpy(&st.channel_mask, x, 4); break;
         case CMD_BIND_COLOR: memcpy(st.color_state, x, 4); break;
@@ -8427,7 +8498,12 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         case CMD_DISPATCH:
             if (g_interp_replaying) break;  // (a replayed frame: the frame's compute results are already there)
-            dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]);
+            {   // (the compute program is bound apart from the graphics ones: draws keep reading st.program)
+                NvnProgram *gfx = st.program;
+                if (st.cs_program) st.program = st.cs_program;
+                dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]);
+                st.program = gfx;
+            }
             break;
         case CMD_DRAW_ARRAYS: draw(r, false); break;
         case CMD_DRAW_ELEMENTS: draw(r, true); break;
@@ -8534,6 +8610,24 @@ void renderer_interp_replay(void) {
 void backend_execute(uint64_t handle) {
     PROF_T0();
     if (interp_list_submitted(handle)) st_frame_begin = st;  // (frame interpolation: the frame's first list)
+    {   // LARECOMP_TRACE_LISTS=<n> (debug): the ops of the first n submitted lists, following jumps
+        static long left = -2, skip;  // LARECOMP_TRACE_LISTS_SKIP=<n>: after the first n lists
+        if (left == -2) { const char *e = getenv("LARECOMP_TRACE_LISTS"); left = e ? atol(e) : 0; e = getenv("LARECOMP_TRACE_LISTS_SKIP"); skip = e ? atol(e) : 0; }
+        if (left > 0 && skip > 0) skip--;
+        else if (left > 0) {
+            left--;
+            char buf[1024];
+            int n = 0, pos = 0, ops = 0;
+            for (uint64_t q = handle; n < 4000; n++) {
+                CmdRec *rr = (CmdRec *)(uintptr_t)q;
+                ops++;
+                if (pos < (int)sizeof buf - 12) pos += snprintf(buf + pos, sizeof buf - pos, " %u", rr->op);
+                if (rr->op == CMD_END) break;
+                q = rr->op == CMD_JUMP ? rr->x[0] : q + rr->size;
+            }
+            LOG("[list] %llx: %d ops;%s\n", (unsigned long long)handle, ops, buf);
+        }
+    }
     exec_list(handle, 0);
     PROF_ADD(prof_exec);
     if (prof) cum_exec += SDL_GetTicksNS() - prof_t0_;

@@ -137,6 +137,20 @@ uint32_t *vk_glsl_to_spirv(const char *src, int stage, const char *name, size_t 
     if (nocache < 0) nocache = getenv("LARECOMP_VK_NO_SPIRV_CACHE") != NULL;
     uint32_t *out = nocache ? NULL : cache_load(h, nwords);
     if (out) return out;
+    {   // LARECOMP_VK_DUMP_GLSL=<folder> (debug, with LARECOMP_VK_NO_SPIRV_CACHE=1): each translated shader as <name>.glsl
+        const char *dir = getenv("LARECOMP_VK_DUMP_GLSL");
+        if (dir && *dir) {
+            char path[512], clean[160];
+            size_t k = 0;
+            for (const char *p = name ? name : "shader"; *p && k < sizeof clean - 1; p++)
+                clean[k++] = (*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_' ? *p : '_';
+            clean[k] = 0;
+            static _Atomic int serial;
+            snprintf(path, sizeof path, "%s/%03d_%s_%d.glsl", dir, atomic_fetch_add(&serial, 1), clean, stage);
+            FILE *f = fopen(path, "wb");
+            if (f) { fwrite(src, 1, strlen(src), f); fclose(f); }
+        }
+    }
     static __thread shaderc_compiler_t comp;
     if (!comp) comp = shaderc_compiler_initialize();
     shaderc_compile_options_t o = shaderc_compile_options_initialize();

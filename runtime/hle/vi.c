@@ -79,12 +79,22 @@ RT_ON_RESET(vi_reset) {
     g_native_window = 0;  // (HLE heap)
 }
 
-HLE_FUNC("_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_get_vsync_event) {
+// The virtual 60 Hz display. Started by whoever needs it first: the game asking for the vsync event, or the swap interval
+// wait of a present (runtime/nvn/objects.c) in a game that never asks for the event.
+void vi_start_vsync_clock(void) {
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&m);
     if (!vsync_event) {
         vsync_event = kernel_create_event_pair(&vsync_w, &vsync_r);
         pthread_t t;
         pthread_create(&t, NULL, vsync_thread, NULL);
-    } else if (!vsync_r) {
+    }
+    pthread_mutex_unlock(&m);
+}
+
+HLE_FUNC("_ZN2nn2vi20GetDisplayVsyncEventEPNS_2os15SystemEventTypeEPNS0_7DisplayE", vi_get_vsync_event) {
+    vi_start_vsync_clock();
+    if (!vsync_r) {
         vsync_w = kernel_new_handle(vsync_event);
         vsync_r = kernel_new_handle(vsync_event);
     }

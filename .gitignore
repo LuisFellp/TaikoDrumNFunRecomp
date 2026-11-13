@@ -18,3 +18,8 @@ tools/venv/
 venv/
 __pycache__/
 .DS_Store
+run1.err
+run1.out
+batch_*.err
+batch_*.out
+taiko.log

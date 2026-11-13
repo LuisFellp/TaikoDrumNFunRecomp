@@ -544,14 +544,20 @@ def main():
     ap.add_argument('--limit', type=int, default=0)
     ap.add_argument('--simd', choices=('asm', 'c'),
                     default='asm' if platform.machine().lower() in ('arm64', 'aarch64') else 'c')
+    ap.add_argument('--game', choices=('las', 'taiko'), default='las',
+                    help='taiko: no LAS patches/hooks and no LAS address table (Taiko no Tatsujin Drum and Fun)')
     ap.add_argument('--dyn-base', action='store_true',
                     help='Android: guest addresses relative to the window the runtime picks (lifter.gaddr)')
     args = ap.parse_args()
     lifter.DYN_BASE = args.dyn_base
+    if args.game == 'taiko':
+        RANDO_CODE.clear()  # (the LAS randomizer's patch sites are LAS addresses: they must not land in another game)
 
     t0 = time.time()
     m = Module(args.name, args.nso, args.base, args.simd)
-    if args.name == 'main':
+    if args.name == 'main' and args.game == 'taiko':
+        print(f'main: Taiko profile (build {m.nso.build_id[:16]}), no patches', file=sys.stderr)
+    elif args.name == 'main':
         global HOOKS, PATCHES
         import game_addresses
         try:
@@ -686,7 +692,9 @@ def main():
             f.write('__attribute__((weak, visibility("default"))) void lasgame_set_guest_base(uint64_t gb) '
                     '{ lasgame_gb = gb; }\n')
         write_if_changed(os.path.join(args.outdir, f'{args.name}_table.c'), f.getvalue())
-    if args.name == 'main':  # (what this code was generated from: the Makefile's game code library id, GAMELIB_BUILD_ID)
+    if args.name == 'main' and args.game == 'taiko':
+        write_if_changed(os.path.join(args.outdir, 'main_build_id.txt'), m.nso.build_id.upper() + '\n')  # (as game_addresses.c's table spells it)
+    elif args.name == 'main':  # (what this code was generated from: the Makefile's game code library id, GAMELIB_BUILD_ID)
         write_if_changed(os.path.join(args.outdir, 'main_build_id.txt'), game_addresses.VERSIONS[version][1] + '\n')
     print(f'{args.name}: wrote {nchunks} chunks, {time.time() - t0:.0f}s total', file=sys.stderr)
 

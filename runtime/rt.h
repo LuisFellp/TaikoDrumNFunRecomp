@@ -41,7 +41,13 @@ extern uint64_t g_guest_lo;
 #endif
 #define GUEST_HI     (GUEST_LO + GUEST_SIZE)
 #define MAIN_BASE    (GUEST_LO + 0x0000000000ull)
+#ifdef GAME_TAIKO
+// Taiko's main program is 0x4464000 bytes in memory (its bss alone is 55 MB), more than the 0x4000000 that LAS's layout
+// leaves before the sdk: the sdk starts further up (tools/gen.py is given the same base).
+#define SDK_BASE     (GUEST_LO + 0x0008000000ull)
+#else
 #define SDK_BASE     (GUEST_LO + 0x0004000000ull)
+#endif
 #define HLE_BASE     (GUEST_LO + 0x0080000000ull)   // fake addresses for host-implemented functions
 #define HLE_SIZE     0x0000100000ull
 #define TLS_BASE     (GUEST_LO + 0x0090000000ull)

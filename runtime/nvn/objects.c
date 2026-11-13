@@ -8,6 +8,20 @@
 #include "interp.h"
 #include "rqueue.h"
 
+_Atomic long g_nvn_trace_left = -2;  // (-2: LARECOMP_TRACE_NVN not read yet)
+void nvn_trace_call(const char *name, Cpu *c) {
+    long left = atomic_load(&g_nvn_trace_left);
+    if (left == -2) {
+        const char *e = getenv("LARECOMP_TRACE_NVN");
+        left = e && *e ? atol(e) : 0;
+        atomic_store(&g_nvn_trace_left, left);
+        if (!left) return;
+    }
+    if (left > 0) atomic_fetch_sub(&g_nvn_trace_left, 1);
+    LOG("[nvn-trace] %s(%llx, %llx, %llx, %llx, %llx, %llx)\n", name, (unsigned long long)c->x[0], (unsigned long long)c->x[1],
+        (unsigned long long)c->x[2], (unsigned long long)c->x[3], (unsigned long long)c->x[4], (unsigned long long)c->x[5]);
+}
+
 void renderer_sync(void);
 
 static uint64_t next_debug_id = 1;
@@ -809,10 +823,31 @@ NVN(nvnQueueAcquireTexture) {
     w->next = (w->next + 1) % (w->active ? w->active : 1);
     RET(0);
 }
+// The swap interval: on the console a present with interval N shows at the Nth vsync (60 Hz) after the last one and the game
+// is held there. LAS's game waits for the vsync event itself, so this finds the vsync already passed and adds no wait.
+// Taiko only presents: unpaced it ran at the host's refresh rate (165 Hz here: 2.75x too fast, and out of sync with its
+// audio). The frame is queued first, then the game thread waits: the least delay for what it has just drawn.
+extern volatile uint64_t g_vsync_count, g_vsync_ns;  // runtime/hle/vi.c: the virtual 60 Hz display
+extern void vi_start_vsync_clock(void);  // runtime/hle/vi.c
+static void wait_swap_interval(int interval) {
+    vi_start_vsync_clock();
+    static uint64_t last;  // (the vsync count of the previous present)
+    const uint64_t period = 16666667;
+    uint64_t target = last + (uint64_t)(interval > 0 ? interval : 1);
+    for (;;) {
+        uint64_t cnt = __atomic_load_n(&g_vsync_count, __ATOMIC_ACQUIRE);
+        if (cnt >= target) { last = cnt > target + 1 ? cnt : target; break; }  // (long behind: no catching up by bursts)
+        uint64_t at = __atomic_load_n(&g_vsync_ns, __ATOMIC_ACQUIRE) + (target - cnt) * period;
+        uint64_t now = plat_now_ns();
+        if (at > now + 400000) plat_sleep_until_ns(at - 300000);
+        else plat_sleep_until_ns(now + 100000);  // (the last fraction of a ms: short sleeps)
+    }
+}
 NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
     if (i >= 0 && i < w->num) backend_present(HOST(NvnTexture, w->textures[i]));
+    wait_swap_interval(w->interval);
 }
 
 // ================================================================== small state objects

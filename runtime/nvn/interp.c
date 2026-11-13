@@ -1045,7 +1045,7 @@ bool interp_prepare(float t) {
             }
             for (uint32_t k = cc->plan_first; k < cc->plan_first + cc->plan_n; k++) {
                 const RotPlan *P = &plans[k];
-                rot_apply(P, a + P->row * 4, b + P->row * 4, t, out + P->row * 4);
+                rot_apply(P, a + P->row * 4, b + P->row * 4, t > 1.0f ? 1.0f : t, out + P->row * 4);
                 memset(done + P->row * 4, 1, 12);
             }
             // One turn past the switch angle switches the whole buffer half-way: a skeleton's bones together (Link
@@ -1137,6 +1137,11 @@ bool interp_prepare(float t) {
                 if (lr) LOG("[interp-rule] f%llu discontinuity cb %u stage %d slot %d elem %u: %g, %g -> %g\n", (unsigned long long)s_frame_no, i, cc->stage, cc->slot, q, a2[q], av, bv);
                 out[q] = halfway && t < 0.5f ? av : bv; s_discont++; continue;
             }
+            // Extrapolating (t > 1, LARECOMP_INTERP_MODE=extrapolate): only an element that was already moving at a
+            // constant speed (the step before this one the same, within 10%) is carried on. A draw paired with the
+            // wrong object (notes are the same draw over and over), a value that eases or stops, a hit's pop: this
+            // frame's value, never a guess - a wrong guess flickers for a refresh or two.
+            if (t > 1.0f && (!a2 || fabsf((bv - av) - (av - a2[q])) > 0.1f * fabsf(d) + 1e-5f)) { out[q] = bv; continue; }
             out[q] = av + d * t;
         }
         {   // LARECOMP_INTERP_LOG_ONOFF=1 (debug): elements of big buffers (light lists) that went from zero to a value or

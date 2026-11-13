@@ -211,10 +211,16 @@ static void boot(const char *root) {
     int prio = 44;
     FILE *f = fopen(npdm_path, "rb");
     if (f) {
-        uint8_t meta[0x80];
+        uint8_t meta[0x80], aci0[0x20];
         if (fread(meta, 1, sizeof meta, f) == sizeof meta && !memcmp(meta, "META", 4)) {
             prio = meta[0xE];
             stack_size = *(uint32_t *)(meta + 0x1C);
+            // SystemResourceSize (META+0x14) and the program id (ACI0+0x10): what the kernel reports through svcGetInfo
+            uint64_t program_id = 0;
+            uint32_t aci0_off = *(uint32_t *)(meta + 0x70);
+            if (aci0_off && !fseek(f, aci0_off, SEEK_SET) && fread(aci0, 1, sizeof aci0, f) == sizeof aci0 && !memcmp(aci0, "ACI0", 4))
+                program_id = *(uint64_t *)(aci0 + 0x10);
+            kernel_set_process_info(*(uint32_t *)(meta + 0x14), program_id);
         }
         fclose(f);
     }

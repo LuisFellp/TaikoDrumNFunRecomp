@@ -1,10 +1,14 @@
 // NVN implemented on the host. Guest NVN objects hold a pointer to a host object at offset 0;
 // builders and small state objects store their fields directly in guest memory.
 #pragma once
+#include <stdatomic.h>
 #include "../hle.h"
 #include "tegra.h"
 
-#define NVN(name) HLE_FUNC(#name, hle_##name)
+// LARECOMP_TRACE_NVN=<n>: logs the first n NVN calls the game makes (name and the first four arguments); -1: all.
+extern _Atomic long g_nvn_trace_left;
+void nvn_trace_call(const char *name, Cpu *c);
+#define NVN(name)                                                                                static void hle_##name##_body(Cpu *c);                                                       HLE_FUNC(#name, hle_##name) {                                                                    if (__builtin_expect(g_nvn_trace_left != 0, 0)) nvn_trace_call(#name, c);                    hle_##name##_body(c);                                                                    }                                                                                            static void hle_##name##_body(Cpu *c)
 
 // argument helpers
 #define A(i) (c->x[(i)])
@@ -106,6 +110,8 @@ typedef struct {
     uint64_t start;  // first record of the list being recorded
     uint64_t callback, callback_data;
     bool recording;
+    bool callback_useless;  // the game's memory callback gave nothing when asked: the host grows the list itself
+    struct OwnChunk *own;  // host-allocated chunks of the list being recorded (cmdbuf.c own_grow)
     uint64_t guest;  // the guest NVNcommandBuffer*
 } NvnCmdBuf;
 

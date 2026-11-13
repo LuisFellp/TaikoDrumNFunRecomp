@@ -202,6 +202,13 @@ static void wait_until(pthread_cond_t *cv, bool (*ready)(uint64_t), uint64_t arg
     if (noted) rq_watch(NULL, 0);
 }
 bool rq_game_waiting(void) { return atomic_load(&game_waiting) > 0; }
+// (render thread, in a present) another item is queued behind the one being run: the next frame's work has started
+bool rq_newer_item(void) {
+    pthread_mutex_lock(&lock);
+    bool n = q_enq > q_cur;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
 
 static bool has_room(uint64_t a) { (void)a; return q_enq - q_done < RQ_CAP; }
 static bool no_present(uint64_t a) { (void)a; return presents_pending == 0; }
@@ -449,7 +456,10 @@ void rq_drain(void) {
     if (rq_current_item()) return;  // (the thread itself: a flush from inside an item)
     uint64_t t0 = plat_now_ns();
     lock_timed();
-    wait_until(&cv_done, all_done, 0, false, "drain (every queued item)");
+    // What was queued up to this call, not the queue ever being empty: the window loop queues a repeat present at
+    // every refresh (165 Hz here) and other game threads keep submitting, so the queue is rarely empty at all. A
+    // game thread in nvnQueueFinish (Taiko's loader) waited minutes for that and never loaded on.
+    wait_until(&cv_done, item_done, q_enq, false, "drain (every item queued so far)");
     pthread_mutex_unlock(&lock);
     g_rq_wait_ns += plat_now_ns() - t0;
 }

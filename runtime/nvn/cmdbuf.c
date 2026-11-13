@@ -16,8 +16,60 @@ NVN(nvnCommandBufferInitialize) {
     SET_HOST(A(0), cb);
     RET(1);
 }
-NVN(nvnCommandBufferFinalize) { free(cb_of(A(0))); SET_HOST(A(0), 0); }
+static void own_retire(NvnCmdBuf *cb);  // (host-grown command memory, below)
+NVN(nvnCommandBufferFinalize) { own_retire(cb_of(A(0))); free(cb_of(A(0))); SET_HOST(A(0), 0); }
 NVN(nvnCommandBufferSetDebugLabel) { (void)c; }
+
+// ---- host-grown command memory
+// The game hands each command buffer small chunks of command memory sized for the GPU's own encoding (Taiko: 7 KB),
+// and a memory callback that may do nothing. Our records are bigger, so when the game's memory is used up the host
+// takes a chunk of its own and chains it with a JUMP (as AddCommandMemory does). A list recorded this way is
+// freed when its command buffer starts the next recording, a while after the render thread has had it.
+typedef struct OwnChunk {
+    struct OwnChunk *next;
+    uint64_t stamp;  // present count when retired
+} OwnChunk;
+#define OWN_CHUNK_BYTES (1u << 20)
+#define OWN_KEEP_FRAMES 32
+extern uint64_t renderer_present_count(void);
+static pthread_mutex_t own_mx = PTHREAD_MUTEX_INITIALIZER;
+static OwnChunk *own_retired;
+
+static void own_retire(NvnCmdBuf *cb) {
+    uint64_t now = renderer_present_count();
+    pthread_mutex_lock(&own_mx);
+    for (OwnChunk *ch = cb->own, *next; ch; ch = next) {
+        next = ch->next;
+        ch->stamp = now;
+        ch->next = own_retired;
+        own_retired = ch;
+    }
+    cb->own = NULL;
+    for (OwnChunk **pp = &own_retired; *pp;) {
+        OwnChunk *ch = *pp;
+        if (ch->stamp + OWN_KEEP_FRAMES < now) { *pp = ch->next; free(ch); }
+        else pp = &ch->next;
+    }
+    pthread_mutex_unlock(&own_mx);
+}
+
+static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t size);
+// A new chunk with room for `need` bytes; the list being recorded jumps into it.
+static void own_grow(NvnCmdBuf *cb, uint32_t need) {
+    uint64_t bytes = need > OWN_CHUNK_BYTES ? ((uint64_t)need + 0xFFFF) & ~0xFFFFull : OWN_CHUNK_BYTES;
+    OwnChunk *ch = malloc(sizeof *ch + 16 + bytes);
+    if (!ch) FATAL("nvn: out of host memory for command memory (%llu bytes)\n", (unsigned long long)bytes);
+    uint64_t mem = ((uint64_t)(uintptr_t)(ch + 1) + 15) & ~15ull;
+    ch->next = cb->own;
+    cb->own = ch;
+    if (cb->recording && cb->mem) {
+        CmdRec *j = raw_rec(cb->mem + cb->used, CMD_JUMP, sizeof(CmdRec));
+        j->x[0] = mem;
+    }
+    cb->mem = mem;
+    cb->size = bytes;
+    cb->used = 0;
+}
 
 static CmdRec *raw_rec(uint64_t at, uint32_t op, uint32_t size) {
     CmdRec *r = (CmdRec *)(uintptr_t)at;
@@ -59,16 +111,20 @@ NVN(nvnCommandBufferSetCommandMemoryCallbackEnabled) { (void)c; }
 // arguments first.
 static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
     uint32_t size = (uint32_t)((sizeof(CmdRec) + extra + 7) & ~7u);
-    for (int tries = 0; !cb->mem || cb->used + size + JUMP_RESERVE > cb->size; tries++) {
-        if (!cb->callback || tries == 2) FATAL("nvn: out of command memory (need %u)\n", size);
-        uint64_t saved[8];
-        memcpy(saved, c->x, sizeof saved);
-        c->x[0] = cb->guest;
-        c->x[1] = 0;  // NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY
-        c->x[2] = size + JUMP_RESERVE;
-        c->x[3] = cb->callback_data;
-        guest_call(c, cb->callback);
-        memcpy(c->x, saved, sizeof saved);
+    while (!cb->mem || cb->used + size + JUMP_RESERVE > cb->size) {
+        if (cb->callback && !cb->callback_useless) {
+            uint64_t saved[8];
+            memcpy(saved, c->x, sizeof saved);
+            c->x[0] = cb->guest;
+            c->x[1] = 0;  // NVN_COMMAND_BUFFER_MEMORY_EVENT_OUT_OF_COMMAND_MEMORY
+            c->x[2] = size + JUMP_RESERVE;
+            c->x[3] = cb->callback_data;
+            guest_call(c, cb->callback);
+            memcpy(c->x, saved, sizeof saved);
+            if (!cb->mem || cb->used + size + JUMP_RESERVE > cb->size) cb->callback_useless = true;
+            continue;
+        }
+        own_grow(cb, size + JUMP_RESERVE);
     }
     CmdRec *r = raw_rec(cb->mem + cb->used, op, size);
     cb->used += size;
@@ -77,6 +133,7 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
 
 NVN(nvnCommandBufferBeginRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
+    own_retire(cb);
     cb->recording = true;
     rec(c, cb, CMD_BARRIER, 0);  // makes sure memory exists; the list starts here
     cb->start = cb->mem + cb->used - sizeof(CmdRec);
@@ -116,7 +173,8 @@ static CmdRec *record_copy(Cpu *c, uint32_t op, int arg, uint32_t len) {
 NVN(nvnCommandBufferBindProgram) {
     Snap s = snap(c);
     CmdRec *r = record(c, CMD_BIND_PROGRAM, 0, &s);
-    r->x[0] = (uint64_t)(uintptr_t)HOST(NvnProgram, s.x[1]);  // host program
+    // host program; NULL unbinds (the Taiko game starts every command list with BindProgram(NULL), as a reset)
+    r->x[0] = s.x[1] ? (uint64_t)(uintptr_t)HOST(NvnProgram, s.x[1]) : 0;
 }
 NVN(nvnCommandBufferBindBlendState) { record_copy(c, CMD_BIND_BLEND, 1, 8); }
 NVN(nvnCommandBufferBindChannelMaskState) { record_copy(c, CMD_BIND_CHANNEL_MASK, 1, 4); }

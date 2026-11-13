@@ -7,6 +7,14 @@
 
 #include "rt.h"
 
+#ifdef GAME_TAIKO
+// Taiko no Tatsujin: Drum 'n' Fun! (mk/taiko.mk): one version, pinned by the main program's full build ID. It has no
+// address table: nothing in the generic host reads game addresses (GA), so the table stays zero.
+static const GameAddrs ga_taiko;
+static const GameVersion versions[] = {
+    {"taiko", "Taiko no Tatsujin: Drum 'n' Fun!", "138A063437CB14ABF8BC5A5470565BFA830D002C", &ga_taiko},
+};
+#else
 #define GA_ADDR(name, value) .name = UINT64_C(value),
 static const GameAddrs ga_v1_0_0 = {
 #include "game_addresses/patches_v1_0_0.h"
@@ -25,6 +33,8 @@ static const GameVersion versions[] = {
 #undef GA_VERSION
 #undef GA_RELEASE
 };
+
+#endif
 
 const GameAddrs *g_ga;
 static const GameVersion *g_version;

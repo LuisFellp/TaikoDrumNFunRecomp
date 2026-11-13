@@ -111,11 +111,17 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 
 // ------------------------------------------------------------------ memory map
 typedef struct { uint64_t addr, size; uint32_t type, perm; } Region;
-static Region regions[1024];
+static Region regions[16384];  // (a game maps and unmaps small regions all the time: Taiko sits near 700 before its first song)
 static int nregions;
 static uint64_t heap_size;
 static uint64_t tls_used;  // (from TLS_BASE: an offset, as the window can move - rt.h)
-uint64_t kernel_heap_size(void) { return heap_size; }  // bytes from HEAP_BASE set by SetHeapSize
+uint64_t kernel_heap_size(void) { return heap_size; }
+// What the process's main.npdm declares, as svcGetInfo reports it (InfoType 16 and 18); main.c fills them in at boot.
+static uint64_t g_system_resource_size, g_program_id;
+void kernel_set_process_info(uint64_t system_resource_size, uint64_t program_id) {
+    g_system_resource_size = system_resource_size;
+    g_program_id = program_id;
+}  // bytes from HEAP_BASE set by SetHeapSize
 // Writable guest data regions (heap, mapped/physical memory, module .data): for debug/runtime memory scans.
 int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) {
     int n = 0;
@@ -126,9 +132,51 @@ int kernel_data_regions(uint64_t *addr, uint64_t *size, int max) {
     return n;
 }
 
+static unsigned long g_nmap_phys, g_nunmap_phys;  // (diagnostics)
+int kernel_region_count(void) { return nregions; }
+void kernel_log_regions(void) {  // (diagnostics) the table by type, and the most common sizes of the biggest group
+    int by_type[16] = {0};
+    for (int i = 0; i < nregions; i++) by_type[regions[i].type & 15]++;
+    for (int t = 0; t < 16; t++) if (by_type[t]) LOG("[regions] type %#x: %d\n", t, by_type[t]);
+    LOG("[regions] MapPhysicalMemory calls %lu, UnmapPhysicalMemory calls %lu\n", g_nmap_phys, g_nunmap_phys);
+    { int shown = 0; for (int i = 0; i < nregions && shown < 6; i++) if (regions[i].type == 0x7) { LOG("[regions]   phys %llx + %llx\n", (unsigned long long)regions[i].addr, (unsigned long long)regions[i].size); shown++; } }
+    int big = 0; for (int t = 1; t < 16; t++) if (by_type[t] > by_type[big]) big = t;
+    uint64_t sz[4] = {0}; int cnt[4] = {0};
+    for (int i = 0; i < nregions; i++) {
+        if ((int)(regions[i].type & 15) != big) continue;
+        int k = 0; while (k < 4 && sz[k] && sz[k] != regions[i].size) k++;
+        if (k < 4) { sz[k] = regions[i].size; cnt[k]++; }
+    }
+    for (int k = 0; k < 4 && sz[k]; k++) LOG("[regions] type %#x size %#llx x%d\n", big, (unsigned long long)sz[k], cnt[k]);
+}  // (diagnostics: leaks of mapped regions)
 static void region_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t perm) {
-    if (nregions == 1024) FATAL("too many regions\n");
+    if (nregions == 16384) {  // (what filled it: a leak shows as one type / size over and over)
+        int by_type[16] = {0};
+        for (int i = 0; i < nregions; i++) by_type[regions[i].type & 15]++;
+        for (int t = 0; t < 16; t++) if (by_type[t]) LOG("[regions] type %#x: %d\n", t, by_type[t]);
+        for (int i = nregions - 1; i >= 0 && i >= nregions - 12; i--)
+            LOG("[regions] %llx + %llx type %#x perm %u\n", (unsigned long long)regions[i].addr, (unsigned long long)regions[i].size,
+                regions[i].type, regions[i].perm);
+        LOG("[regions] adding %llx + %llx type %#x\n", (unsigned long long)addr, (unsigned long long)size, type);
+        FATAL("too many regions\n");
+    }
     plat_commit(addr, size);  // back it before the OS writes there (Windows: file reads into the heap)
+    if (type == 0x7) {  // physical memory: the kernel keeps contiguous blocks as one (Taiko maps hundreds of 64 KB blocks)
+        for (int k = 0; k < nregions; k++) {
+            Region *r = &regions[k];
+            if (r->type != type || r->perm != perm) continue;
+            if (r->addr + r->size == addr) {  // continues this one
+                r->size += size;
+                if (k + 1 < nregions && regions[k + 1].type == type && regions[k + 1].perm == perm && r->addr + r->size == regions[k + 1].addr) {
+                    r->size += regions[k + 1].size;  // ... and reaches the next one
+                    memmove(&regions[k + 1], &regions[k + 2], (nregions - k - 2) * sizeof(Region));
+                    nregions--;
+                }
+                return;
+            }
+            if (addr + size == r->addr) { r->addr = addr; r->size += size; return; }  // comes right before it
+        }
+    }
     int i = nregions++;
     while (i > 0 && regions[i - 1].addr > addr) { regions[i] = regions[i - 1]; i--; }
     regions[i] = (Region){addr, size, type, perm};
@@ -141,6 +189,22 @@ static void region_remove(uint64_t addr) {
             nregions--;
             return;
         }
+    }
+}
+
+// UnmapPhysicalMemory(addr, size) frees a range: it can span several regions or cut one in two (region_add keeps
+// contiguous physical blocks as one region, as the kernel does). Removing only the region that starts at addr left the
+// rest behind.
+static void region_remove_range(uint64_t addr, uint64_t size, uint32_t type) {
+    uint64_t end = addr + size;
+    for (int i = 0; i < nregions;) {
+        Region r = regions[i];
+        if (r.type != type || r.addr + r.size <= addr || r.addr >= end) { i++; continue; }
+        memmove(&regions[i], &regions[i + 1], (nregions - i - 1) * sizeof(Region));  // (the overlapped part goes; what is left stays)
+        nregions--;
+        if (r.addr < addr) region_add(r.addr, addr - r.addr, r.type, r.perm);
+        if (r.addr + r.size > end) region_add(end, r.addr + r.size - end, r.type, r.perm);
+        i = 0;  // (the table changed under us: start over, it is short)
     }
 }
 
@@ -416,6 +480,10 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
     pthread_mutex_lock(&g_klock);
     KThread *t = t_cur;
     uint32_t mbefore = rdw(mutex), kbefore = rdw(key);
+    // The key says "a thread waits" before the mutex is let go, as the real kernel orders it: a signaller takes the
+    // mutex in user mode the moment it is free and skips svcSignalProcessWideKey when the key reads 0. Released first,
+    // the wakeup could be lost and both sides wait for good (same fix and reasoning as Savage Wind Recomp's kernel.c).
+    __atomic_store_n(u32p(key), 1, __ATOMIC_SEQ_CST);
     mutex_release(mutex);
     bool traced = !kt_timed_key(key, timeout >= 0);
     if (traced) kt(KT_WAIT, key, mutex, kbefore, mbefore, rdw(mutex), 0xffffffffu);
@@ -832,8 +900,9 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 13: v = GUEST_HI - GUEST_LO; break;
         case 14: v = STACK_BASE; break;
         case 15: v = STACK_SIZE; break;
-        case 16: case 17: v = 0; break;
-        case 18: v = 0x01006BB00C6F0000ull; break;
+        case 16: v = g_system_resource_size; break;  // SystemResourceSizeTotal: nn::os enables its virtual-address memory manager when it is not 0
+        case 17: v = 0; break;
+        case 18: v = g_program_id ? g_program_id : 0x01006BB00C6F0000ull; break;
         case 20: v = 0; break;
         default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, x[3]);
         }
@@ -842,12 +911,14 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x2C:  // MapPhysicalMemory(addr, size)
+        g_nmap_phys++;
         memset((void *)x[0], 0, x[1]);
         region_add(x[0], x[1], 0x7, 3);
         x[0] = R_OK;
         break;
-    case 0x2D:  // UnmapPhysicalMemory
-        region_remove(x[0]);
+    case 0x2D:  // UnmapPhysicalMemory(addr, size)
+        g_nunmap_phys++;
+        region_remove_range(x[0], x[1], 0x7);
         x[0] = R_OK;
         break;
     case 0x34: x[0] = svc_wait_for_address(x[0], (uint32_t)x[1], (int32_t)x[2], (int64_t)x[3]); break;
