@@ -189,3 +189,13 @@ CAS: ldxr remembers address and value, stxr is a compare-exchange of that value,
 succeeds if another thread wrote and restored the same value) and succeeds after another thread wrote the same value. Whether that
 matters here is not shown. The hang dump now samples each running thread's pc / lr for 3 s (kernel.c hang_sample_threads).
 Hang shape: main thread 80 not in the kernel, inside the Lumen script code ("speedx2" strings); worker 86 idle on a condvar.
+
+## Package for other people (scripts/make_taiko_dist.ps1 -> build/dist/TaikoRecomp-<date>.zip)
+No game code in it (no lasgame.dll, no generated/, no game files): the exe + its DLLs (MSYS2's, FFmpeg is a GPLv3 build there; `make
+deps-windows` gives the LGPL one) + the generator (tools/) + headers. Jogar-60Hz.exe / Jogar-120Hz.exe (scripts/dist/launcher.c) ask for
+the game folder once (jogo.txt), run scripts/dist/setup.ps1 the first time (Python venv, pinned zig 0.17.0, gen.py main + sdk, zig cc of
+the 663 files, link -> lasgame.dll + .id next to the exe), then start the game and write verbose logs to logs\ (clock csvs, Lumen speeds,
+LARECOMP_LOG_HITCH_MS = 1.4 periods, LARECOMP_LOG_PACE, the game's output). Verified from a clean extract (a folder with a space in its
+name too): setup -> lasgame.dll -> game at 120.0 fps. Windows PowerShell 5.1 gotchas fixed on the way: "$name:" in a string, native stderr
+fatal under 'Stop', Expand-Archive into an existing folder, ExitCode empty without .Handle, Start-Process does not quote arguments.
+Only the build ID 138A063437CB14AB is accepted (setup stops otherwise).
