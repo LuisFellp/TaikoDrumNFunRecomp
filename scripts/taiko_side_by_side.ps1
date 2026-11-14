@@ -44,7 +44,7 @@ function Start-Copy($hz) {
 }
 
 $copies = @((Start-Copy 60), (Start-Copy 120))
-foreach ($n in $saved.Keys) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+foreach ($n in @($saved.Keys)) { if ($null -eq $saved[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } else { Set-Item "Env:$n" $saved[$n] } }  # (unset = Remove-Item: SetEnvironmentVariable($n, $null) leaves an EMPTY variable for the next child)
 "Started: 60 Hz (pid $($copies[0].P.Id)) and 120 Hz (pid $($copies[1].P.Id)). Close both windows when done."
 $copies | ForEach-Object { $_.P.WaitForExit() }
 

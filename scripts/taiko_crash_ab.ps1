@@ -26,7 +26,7 @@ $saved = @{}
 foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 try {
     # a clean slate for the run: nothing left over from other tests in this terminal
-    foreach ($n in 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT') { [Environment]::SetEnvironmentVariable($n, $null) }
+    foreach ($n in 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }  # (not SetEnvironmentVariable($n, $null): the child would get an EMPTY variable)
     $env:LARECOMP_NO_LAUNCHER = '1'
     $env:LARECOMP_TAIKO_HZ = "$hz"
     $env:LARECOMP_TAIKO_CLOCK_LOG = $prefix
@@ -41,7 +41,7 @@ try {
     $p.WaitForExit()
     "exit code $($p.ExitCode)"
 } finally {
-    foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $saved[$n]) }
+    foreach ($n in $names) { if ($null -eq $saved[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } else { Set-Item "Env:$n" $saved[$n] } }
 }
 
 $log = "${prefix}_game.log"

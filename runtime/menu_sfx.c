@@ -390,7 +390,7 @@ static void SDLCALL feed(void *ud, SDL_AudioStream *st, int need, int total) {
     (void)ud, (void)total;
     float buf[512 * 2];
     static float env = -1;  // (LARECOMP_AUDIO_GAIN, as the game's audio)
-    if (env < 0) env = getenv("LARECOMP_AUDIO_GAIN") ? (float)atof(getenv("LARECOMP_AUDIO_GAIN")) : 1.0f;
+    if (env < 0) env = getenv("LARECOMP_AUDIO_GAIN") && *getenv("LARECOMP_AUDIO_GAIN") ? (float)atof(getenv("LARECOMP_AUDIO_GAIN")) : 1.0f;  // (empty = not set)
     float gain = g_settings.volume * env;
     while (need > 0) {
         int n = need / 8 < 512 ? need / 8 : 512;

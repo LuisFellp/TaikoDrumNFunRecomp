@@ -617,7 +617,7 @@ static void render_frame(Renderer *r, float *out, int out_ch) {
 // Output gain: menu volume times LARECOMP_AUDIO_GAIN (applied live).
 static void apply_gain(SDL_AudioStream *st) {
     static double env = -1;
-    if (env < 0) env = getenv("LARECOMP_AUDIO_GAIN") ? atof(getenv("LARECOMP_AUDIO_GAIN")) : 1.0;
+    if (env < 0) env = getenv("LARECOMP_AUDIO_GAIN") && *getenv("LARECOMP_AUDIO_GAIN") ? atof(getenv("LARECOMP_AUDIO_GAIN")) : 1.0;  // (empty = not set)
     float g = (float)(env * g_settings.volume);
     if (st && SDL_GetAudioStreamGain(st) != g) SDL_SetAudioStreamGain(st, g);
 }
@@ -958,7 +958,7 @@ static void renderer_open_stream(Renderer *r) {
     SDL_AudioSpec spec = {SDL_AUDIO_F32, r->out_ch, (int)r->sample_rate};
     r->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (!r->stream) { LOG("[audren] SDL audio open failed: %s\n", SDL_GetError()); return; }
-    if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(r->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+    if (getenv("LARECOMP_AUDIO_GAIN") && *getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(r->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
     SDL_ResumeAudioStreamDevice(r->stream);
 }
 
@@ -1266,7 +1266,7 @@ SERVICE("audout:u", audout_u) {
             SDL_AudioSpec spec = {SDL_AUDIO_S16, (int)a->channels, (int)a->rate};
             a->stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
             if (a->stream) {
-                if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
+                if (getenv("LARECOMP_AUDIO_GAIN") && *getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));  // (empty = not set)
                 SDL_ResumeAudioStreamDevice(a->stream);
                 SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(a->stream);
                 LOG("[audout] output device: \"%s\" (%s, device gain %.2f, stream gain %.2f)\n", SDL_GetAudioDeviceName(dev),
