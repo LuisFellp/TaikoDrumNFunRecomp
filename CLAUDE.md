@@ -209,3 +209,12 @@ The 60 Hz mini segments at 0.97 / 0.98 are pauses: each holds one 300 ms gap wit
 0x7000797ca4 (16.68, start of the mini-game: clock = start + 16.68, audio started there, FUN_70000d2150) is NOT changed: the game pulls
 the clock to the audio every 10 updates (offset +0x98), so it only matters in the first updates; decide from the audio-to-clock offset
 (mini.csv offset_ms) of the SAME mini-game at 60 and at 120 Hz (60 Hz alone varies by mini-game: -2.5 / -44 / -36 / -31 ms).
+
+## Crash at the end of a mini-game's results screen (open; found 2026-11-14)
+Reproduced at 60 Hz (so not the rate, not the mini-game clock patch: its scale is 1.0 at 60) and at 120 Hz, always the same: c0000005
+accessing 0x28 in guest f_70005f54f0 (x20 = 0: the object returned by f_70005f8b60(1, id), a lookup that returns null when the entry
+is gone, is used without a check; x19 = this is valid), right after the save mount / a hwopus decoder open, leaving the results screen.
+Same pc, lr and registers each time: looks deterministic (a missing object), not a race. The crash report now prints the guest call chain
+("guest frames:", runtime/dispatch.c). Not fixed.
+Sound: LARECOMP_AUDIO_GAIN empty (PowerShell 7 SetEnvironmentVariable(name, $null) leaves an EMPTY variable for a child) was read as gain 0;
+the game now treats an empty value as unset and the scripts use Remove-Item Env:.
