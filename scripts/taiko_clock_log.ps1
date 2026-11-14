@@ -17,10 +17,13 @@ $out = Join-Path $PSScriptRoot 'out'
 New-Item -ItemType Directory -Force $out | Out-Null
 $prefix = Join-Path $out "clock_$Hz"
 Remove-Item "${prefix}_*.csv" -ErrorAction SilentlyContinue
+Remove-Item "${prefix}_game*.log" -ErrorAction SilentlyContinue
 $env:LARECOMP_TAIKO_HZ = "$Hz"
 $env:LARECOMP_TAIKO_CLOCK_LOG = $prefix
 $env:LARECOMP_TAIKO_LUMEN_LOG = "${prefix}_lumen.txt"
-Start-Process -FilePath (Join-Path $repo 'build\lasrecomp.exe') -ArgumentList '--play', $Game -WorkingDirectory $repo -Wait
+# everything the game prints (a crash message, a hang report) goes to ${prefix}_game.log: the console window closes with the game
+Start-Process -FilePath (Join-Path $repo 'build\lasrecomp.exe') -ArgumentList '--play', "`"$Game`"" -WorkingDirectory $repo -Wait `
+    -RedirectStandardError "${prefix}_game.log" -RedirectStandardOutput "${prefix}_game_out.log"
 Remove-Item Env:LARECOMP_TAIKO_LUMEN_LOG, Env:LARECOMP_TAIKO_CLOCK_LOG, Env:LARECOMP_TAIKO_HZ -ErrorAction SilentlyContinue
 
 # the longest run of rows whose clock keeps increasing without a gap of more than 2 s of wall time
