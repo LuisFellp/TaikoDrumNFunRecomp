@@ -199,3 +199,13 @@ LARECOMP_LOG_HITCH_MS = 1.4 periods, LARECOMP_LOG_PACE, the game's output). Veri
 name too): setup -> lasgame.dll -> game at 120.0 fps. Windows PowerShell 5.1 gotchas fixed on the way: "$name:" in a string, native stderr
 fatal under 'Stop', Expand-Archive into an existing folder, ExitCode empty without .Handle, Start-Process does not quote arguments.
 Only the build ID 138A063437CB14AB is accepted (setup stops otherwise).
+
+## Mini-game clock (user approved 2026-11-13)
+Patched at the two USE sites 0x70000d25b4 / 0x70000d25d0 (tools/patches_taiko.py, taiko_mini_scale 0.5 at 120 Hz), not the constant:
+0x7000797b34 is also the 1-frame tolerance in ms at 0x70000a9940 (main_132) and 0x700024dec0 (main_342) and the calibration count
+at 0x7000107d44 (main_185); those three still read 16.6667 (checked in the generated code: only main_150 carries taiko_mini_scale).
+Before: at 120 Hz the mini-game clock ran 1.9999x real time (two logs: 94.5 s and 41.2 s) = intro, countdown and the game 2x fast.
+The 60 Hz mini segments at 0.97 / 0.98 are pauses: each holds one 300 ms gap with no clock update; over the other intervals 1.0001 / 1.0000.
+0x7000797ca4 (16.68, start of the mini-game: clock = start + 16.68, audio started there, FUN_70000d2150) is NOT changed: the game pulls
+the clock to the audio every 10 updates (offset +0x98), so it only matters in the first updates; decide from the audio-to-clock offset
+(mini.csv offset_ms) of the SAME mini-game at 60 and at 120 Hz (60 Hz alone varies by mini-game: -2.5 / -44 / -36 / -31 ms).
