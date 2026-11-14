@@ -50,7 +50,7 @@ $copies | ForEach-Object { $_.P.WaitForExit() }
 
 foreach ($c in $copies) {
     "`n=== $($c.Hz) Hz: exit code $($c.P.ExitCode) ==="
-    $run = "$($c.Prefix)_run.log"
+    $run = "$($c.Prefix)_err.log"  # (the game prints on stderr)
     if (Test-Path $run) {
         $hang = Select-String -Path $run -Pattern '\[hang\]' -List
         if ($hang) { "  HANG report in the log (boot hang): $run" }

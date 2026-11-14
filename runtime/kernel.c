@@ -1113,6 +1113,13 @@ static void *hang_watch(void *arg) {
         if (state) state("[hang]");
         kernel_dump_threads("[hang]");
         hang_sample_threads("[hang]");
+        {  // (is the virtual display still ticking? a game waiting on its vsync looks like a hang from the inside)
+            extern volatile uint64_t g_vsync_count, g_vsync_ns;  // runtime/hle/vi.c
+            extern bool ui_window_focused(void);
+            uint64_t at = __atomic_load_n(&g_vsync_ns, __ATOMIC_ACQUIRE), now = plat_now_ns();
+            LOG("[hang] vsync clock: %llu ticks, the last %llu ms ago, window focused %d\n", (unsigned long long)__atomic_load_n(&g_vsync_count, __ATOMIC_ACQUIRE),
+                (unsigned long long)(at ? (now - at) / 1000000 : 0), ui_window_focused());
+        }
         LOG("[hang] =====\n");
         dumps++;
     }
