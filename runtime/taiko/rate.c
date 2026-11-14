@@ -23,6 +23,7 @@
 
 // What tools/patches_taiko.py's Lumen patch multiplies each movie's per-update frame advance by: 1 at 60 Hz, 0.5 at 120.
 float taiko_lumen_scale = 1.0f;
+float taiko_mini_scale = 1.0f;  // the mini-game clock's step per update, as a fraction of its 60 Hz value (patches_taiko.py)
 
 int taiko_update_hz(void) {
     static int hz;
@@ -51,6 +52,7 @@ void taiko_rate_boot(void) {
     memcpy(&v, step, sizeof v);
     LOG("[taiko] play clock step %.10f ms (was 16.666754645)\n", v);
     taiko_lumen_scale = 0.5f;
+    taiko_mini_scale = 0.5f;
 }
 
 // Optional probe, called by the Lumen patch before the accumulator add (LARECOMP_TAIKO_LUMEN_LOG=<file>): each movie's own

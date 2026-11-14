@@ -17,6 +17,9 @@ BUILD_ID_PREFIX = '138A063437CB14AB'
 LUMEN_ACC_ADD = 0x7000645c8c
 FADD_S0_S8_S0 = 0x1e202900
 
+MINI_STEP_LOADS = (0x70000d25b4, 0x70000d25d0)  # ldr s1, [x8, #0xb34] in the mini-game clock update FUN_70000d2540
+LDR_S1_X8_B34 = 0xbd4b3501
+
 HOOKS = {}
 PATCHES = {}
 
@@ -37,6 +40,24 @@ def _lumen_acc(gen, a):
 
 
 PATCHES[LUMEN_ACC_ADD] = _lumen_acc
+
+
+# The mini-game's clock, FUN_70000d2540: each update adds the float at 0x7000797b34 (16.6667 ms, one 60 Hz update) to its time
+# (+0x94), through `ldr s1, [x8, #0xb34]` at 0x70000d25b4 and 0x70000d25d0 (the two paths of the update). At 120 updates a
+# second the step is half. ONLY these two loads are scaled: the constant itself is also the one-frame tolerance, in ms, at
+# 0x70000a9940 and 0x700024dec0, which must stay 16.6667 (they are not patched and keep reading the original value).
+# The jump limit (23 ms) and the audio-pull period (every 10 updates) of that function are left as they are.
+def _mini_step(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == LDR_S1_X8_B34, hex(w)
+    return ('{ uint64_t ea = c->x[8] + 0xb34ull; c->v[1] = LD32(ea); '
+            '{ extern float taiko_mini_scale; if (taiko_mini_scale != 1.0f) { float f_; memcpy(&f_, &c->v[1], 4); f_ *= taiko_mini_scale; '
+            '__uint128_t r_ = 0; memcpy(&r_, &f_, 4); c->v[1] = r_; } } }'
+            f'  /* {a:#x}: mini-game clock step at the configured update rate */')
+
+
+for _a in MINI_STEP_LOADS:
+    PATCHES[_a] = _mini_step
 
 
 # PROBES: a call placed before an instruction, which then runs unchanged (gen.py). Measurement only: each does nothing unless
