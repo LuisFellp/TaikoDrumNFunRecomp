@@ -53,6 +53,11 @@ void taiko_rate_boot(void) {
     LOG("[taiko] play clock step %.10f ms (was 16.666754645)\n", v);
     taiko_lumen_scale = 0.5f;
     taiko_mini_scale = 0.5f;
+    const char *ms = getenv("LARECOMP_TAIKO_MINI_SCALE");  // research only: 1 = the mini-game clock unpatched (it then runs 2x at 120 Hz)
+    if (ms && *ms) {
+        taiko_mini_scale = (float)atof(ms);
+        LOG("[taiko] LARECOMP_TAIKO_MINI_SCALE: mini-game step scale %.3f (default 0.5 at 120 Hz)\n", taiko_mini_scale);
+    }
 }
 
 // Optional probe, called by the Lumen patch before the accumulator add (LARECOMP_TAIKO_LUMEN_LOG=<file>): each movie's own
