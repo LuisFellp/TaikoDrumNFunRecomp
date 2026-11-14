@@ -1268,6 +1268,11 @@ SERVICE("audout:u", audout_u) {
             if (a->stream) {
                 if (getenv("LARECOMP_AUDIO_GAIN")) SDL_SetAudioStreamGain(a->stream, (float)atof(getenv("LARECOMP_AUDIO_GAIN")));
                 SDL_ResumeAudioStreamDevice(a->stream);
+                SDL_AudioDeviceID dev = SDL_GetAudioStreamDevice(a->stream);
+                LOG("[audout] output device: \"%s\" (%s, device gain %.2f, stream gain %.2f)\n", SDL_GetAudioDeviceName(dev),
+                    SDL_GetCurrentAudioDriver(), SDL_GetAudioDeviceGain(dev), SDL_GetAudioStreamGain(a->stream));
+            } else {
+                LOG("[audout] SDL could not open the default audio device: %s\n", SDL_GetError());
             }
         }
         pthread_create(&a->thread, NULL, audout_thread, a);
