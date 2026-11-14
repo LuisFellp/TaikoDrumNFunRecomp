@@ -20,11 +20,12 @@ Remove-Item "${prefix}_*.csv" -ErrorAction SilentlyContinue
 Remove-Item "${prefix}_game*.log" -ErrorAction SilentlyContinue
 $env:LARECOMP_TAIKO_HZ = "$Hz"
 $env:LARECOMP_TAIKO_CLOCK_LOG = $prefix
+$env:LARECOMP_AUDOUT_WAV = "${prefix}_audout.raw"  # what the game hands to the audio device (see audio_peaks.ps1 in this folder)
 $env:LARECOMP_TAIKO_LUMEN_LOG = "${prefix}_lumen.txt"
 # everything the game prints (a crash message, a hang report) goes to ${prefix}_game.log: the console window closes with the game
 Start-Process -FilePath (Join-Path $repo 'build\lasrecomp.exe') -ArgumentList '--play', "`"$Game`"" -WorkingDirectory $repo -Wait `
     -RedirectStandardError "${prefix}_game.log" -RedirectStandardOutput "${prefix}_game_out.log"
-Remove-Item Env:LARECOMP_TAIKO_LUMEN_LOG, Env:LARECOMP_TAIKO_CLOCK_LOG, Env:LARECOMP_TAIKO_HZ -ErrorAction SilentlyContinue
+Remove-Item Env:LARECOMP_AUDOUT_WAV, Env:LARECOMP_TAIKO_LUMEN_LOG, Env:LARECOMP_TAIKO_CLOCK_LOG, Env:LARECOMP_TAIKO_HZ -ErrorAction SilentlyContinue
 
 # the longest run of rows whose clock keeps increasing without a gap of more than 2 s of wall time
 function Longest($rows, $clockCol) {
@@ -59,3 +60,4 @@ if (Test-Path $lum) {
     "Lumen movies (>= 30 consecutive updates): " + $m.Count
     $m | Group-Object Speed | Sort-Object { [double]$_.Name } | ForEach-Object { "  speed {0}: {1} movies" -f $_.Name, $_.Count }
 }
+& (Join-Path $PSScriptRoot 'audio_peaks.ps1') "${prefix}_audout.raw"

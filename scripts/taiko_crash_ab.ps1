@@ -21,7 +21,7 @@ Remove-Item "${prefix}_*" -ErrorAction SilentlyContinue
 $Game = (Resolve-Path $Game).Path
 $hz = if ($Case -eq 1) { 60 } else { 120 }
 
-$names = 'LARECOMP_TAIKO_HZ', 'LARECOMP_TAIKO_CLOCK_LOG', 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_NO_LAUNCHER', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT'
+$names = 'LARECOMP_TAIKO_HZ', 'LARECOMP_TAIKO_CLOCK_LOG', 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_NO_LAUNCHER', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT', 'LARECOMP_AUDOUT_WAV'
 $saved = @{}
 foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 try {
@@ -30,6 +30,7 @@ try {
     $env:LARECOMP_NO_LAUNCHER = '1'
     $env:LARECOMP_TAIKO_HZ = "$hz"
     $env:LARECOMP_TAIKO_CLOCK_LOG = $prefix
+    $env:LARECOMP_AUDOUT_WAV = "${prefix}_audout.raw"  # what the game hands to the audio device (see audio_peaks.ps1 in this folder)
     if ($Case -eq 2) { $env:LARECOMP_TAIKO_MINI_SCALE = '1' }
     "Case ${Case}: $hz Hz" + $(switch ($Case) { 2 { ', mini-game clock unpatched' } 3 { ", all threads on CPU $Cpu" } default { '' } })
     $p = Start-Process -FilePath (Join-Path $repo 'build\lasrecomp.exe') -ArgumentList '--play', "`"$Game`"" -WorkingDirectory $repo -PassThru `
@@ -65,3 +66,4 @@ if (Test-Path $mini) {
     }
 }
 "Files: ${prefix}_*"
+& (Join-Path $PSScriptRoot 'audio_peaks.ps1') "${prefix}_audout.raw"
