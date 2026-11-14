@@ -6,6 +6,7 @@
 # summary is printed and the CSVs stay in scripts\out\clock_<Hz>_*.csv:
 #   play clock  (a song)        ms of game clock per ms of wall clock must be 1.0000 at both rates
 #   mini-game clock             the same; the mini-game's step is NOT ported yet, so at 120 Hz it is expected to read 2.0
+#   Lumen movies               speed of every movie; 1.00 = real time (menus and effects included), 2.00 = twice as fast
 #   note adjust (calibration)   the ms handed to each player when a song or mini-game starts
 param(
     [Parameter(Mandatory)] [string]$Game,
@@ -18,8 +19,9 @@ $prefix = Join-Path $out "clock_$Hz"
 Remove-Item "${prefix}_*.csv" -ErrorAction SilentlyContinue
 $env:LARECOMP_TAIKO_HZ = "$Hz"
 $env:LARECOMP_TAIKO_CLOCK_LOG = $prefix
+$env:LARECOMP_TAIKO_LUMEN_LOG = "${prefix}_lumen.txt"
 Start-Process -FilePath (Join-Path $repo 'build\lasrecomp.exe') -ArgumentList '--play', $Game -WorkingDirectory $repo -Wait
-Remove-Item Env:LARECOMP_TAIKO_CLOCK_LOG, Env:LARECOMP_TAIKO_HZ -ErrorAction SilentlyContinue
+Remove-Item Env:LARECOMP_TAIKO_LUMEN_LOG, Env:LARECOMP_TAIKO_CLOCK_LOG, Env:LARECOMP_TAIKO_HZ -ErrorAction SilentlyContinue
 
 # the longest run of rows whose clock keeps increasing without a gap of more than 2 s of wall time
 function Longest($rows, $clockCol) {
@@ -46,3 +48,11 @@ foreach ($f in @(@('play', 'clock_ms'), @('mini', 'clock_ms'))) {
 }
 $adj = "${prefix}_adjust.csv"
 if (Test-Path $adj) { "note adjust (ms) handed to the players: " + ((Import-Csv $adj | Group-Object player, adjust_ms | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join '; ') }
+
+# every Lumen movie (menus, the lane, effects) that ran at least 30 consecutive updates: its own clock per wall ms. 1.00 = real time.
+$lum = "${prefix}_lumen.txt"
+if (Test-Path $lum) {
+    $m = @(Get-Content $lum | Select-Object -Skip 1 | ForEach-Object { $p = $_ -split ' '; if ($p.Count -ge 6 -and [int]$p[5] -ge 30) { [pscustomobject]@{ Speed = [math]::Round([double]$p[4], 2); Updates = [int]$p[5] } } })
+    "Lumen movies (>= 30 consecutive updates): " + $m.Count
+    $m | Group-Object Speed | Sort-Object { [double]$_.Name } | ForEach-Object { "  speed {0}: {1} movies" -f $_.Name, $_.Count }
+}

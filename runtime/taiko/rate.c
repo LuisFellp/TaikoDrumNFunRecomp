@@ -60,7 +60,7 @@ void taiko_rate_boot(void) {
 #ifdef _WIN32
 #include <windows.h>
 #endif
-typedef struct { uint64_t key, n, w0, w1; float t0, t1; } MovieAgg;
+typedef struct { uint64_t key, n, w0, w1; float t0, t1; double dw, dt; uint64_t nd; } MovieAgg;  // (dw, dt: ms of wall and of movie clock summed over consecutive updates only)
 #define NMOV 16384
 static MovieAgg g_mov[NMOV];
 
@@ -90,17 +90,22 @@ void taiko_lumen_probe(Cpu *c) {  // x8 = &state->accumulator (+0x9c): the movie
         if (g_mov[i].key == key) break;
         if (!g_mov[i].key) { g_mov[i].key = key; g_mov[i].w0 = w; g_mov[i].t0 = t; break; }
     }
-    if (g_mov[i].key == key) { g_mov[i].n++; g_mov[i].w1 = w; g_mov[i].t1 = t; }
+    if (g_mov[i].key == key) {
+        MovieAgg *m = &g_mov[i];
+        double dwm = (double)(w - m->w1) / 1e6, dtm = (double)t - (double)m->t1;
+        if (m->n && dwm < 50.0 && dtm >= 0.0) { m->dw += dwm; m->dt += dtm; m->nd++; }  // (a new movie in a reused slot, or a pause: skipped)
+        m->n++; m->w1 = w; m->t1 = t;
+    }
     static uint64_t last;
     if (w - last > 5000000000ull) {
         last = w;
         FILE *f = fopen(path, "w");
         if (!f) return;
-        fprintf(f, "movie updates wall_ms movie_ms speed(movie_ms/wall_ms)\n");
+        fprintf(f, "movie updates wall_ms movie_ms speed(movie_ms/wall_ms) consecutive_updates\n");
         for (int j = 0; j < NMOV; j++) {
             if (!g_mov[j].key || g_mov[j].n < 2) continue;
-            double wm = (double)(g_mov[j].w1 - g_mov[j].w0) / 1e6, mm = (double)(g_mov[j].t1 - g_mov[j].t0);
-            fprintf(f, "%llx %llu %.1f %.1f %.3f\n", (unsigned long long)g_mov[j].key, (unsigned long long)g_mov[j].n, wm, mm, wm > 0 ? mm / wm : 0.0);
+            fprintf(f, "%llx %llu %.1f %.1f %.3f %llu\n", (unsigned long long)g_mov[j].key, (unsigned long long)g_mov[j].n, g_mov[j].dw, g_mov[j].dt,
+                    g_mov[j].dw > 0 ? g_mov[j].dt / g_mov[j].dw : 0.0, (unsigned long long)g_mov[j].nd);
         }
         fclose(f);
     }
