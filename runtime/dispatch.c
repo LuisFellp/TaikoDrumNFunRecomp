@@ -252,6 +252,16 @@ void rt_fatal_trace(void) {
         for (int i = 0; i < 31; i += 4)
             fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
                     c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
+        // the game's call chain (the frame-pointer chain: [fp] = the caller's fp, [fp+8] = its return address), as the hang report prints it
+        fprintf(stderr, "guest frames: lr %llx", (unsigned long long)c->x[30]);
+        uint64_t fp = c->x[29];
+        for (int n = 0; n < 16 && fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7); n++) {
+            uint64_t ret = ((uint64_t *)(uintptr_t)fp)[1], next = ((uint64_t *)(uintptr_t)fp)[0];
+            fprintf(stderr, " <- %llx", (unsigned long long)ret);
+            if (next <= fp) break;
+            fp = next;
+        }
+        fprintf(stderr, "\n");
     }
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)
