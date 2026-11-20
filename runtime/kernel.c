@@ -1090,7 +1090,7 @@ void kernel_dump_threads(const char *prefix) {
 // one spinning in a loop of direct code shows one or a few it keeps repeating. Lock-free: a hang may hold g_klock.
 static void hang_sample_threads(const char *prefix) {
     enum { NS = 30, MAXD = 6 };
-    struct { KThread *t; uint64_t pc[MAXD], lr[MAXD]; int n[MAXD], nd, other; } s[32];
+    struct { KThread *t; uint64_t pc[MAXD], lr[MAXD], rip[MAXD]; int n[MAXD], nd, other, rn[MAXD], rnd; } s[32];
     int ns = 0;
     for (KThread *t = g_threads; t && ns < 32; t = t->anext)
         if (t->started && !t->finished) { memset(&s[ns], 0, sizeof s[ns]); s[ns++].t = t; }
@@ -1107,6 +1107,26 @@ static void hang_sample_threads(const char *prefix) {
                 s[k].pc[d] = pc, s[k].lr[d] = lr, s[k].nd++;
             }
             s[k].n[d]++;
+#ifdef _WIN32
+            // where the HOST is running it (the guest pc above only moves at calls: a thread inside a runtime function or a leaf
+            // loop shows one pc): suspend it for a moment and read its instruction pointer
+            if (t->host && i % 2 == 0) {
+                CONTEXT cx;
+                memset(&cx, 0, sizeof cx);
+                cx.ContextFlags = CONTEXT_CONTROL;
+                if (SuspendThread((HANDLE)t->host) != (DWORD)-1) {
+                    BOOL got = GetThreadContext((HANDLE)t->host, &cx);
+                    ResumeThread((HANDLE)t->host);
+                    if (got) {
+                        uint64_t rip = (uint64_t)cx.Rip;
+                        int r = 0;
+                        while (r < s[k].rnd && s[k].rip[r] != rip) r++;
+                        if (r == s[k].rnd && r < MAXD) s[k].rip[s[k].rnd++] = rip;
+                        if (r < MAXD) s[k].rn[r]++;
+                    }
+                }
+            }
+#endif
         }
     }
     for (int k = 0; k < ns; k++) {
@@ -1117,6 +1137,14 @@ static void hang_sample_threads(const char *prefix) {
             s[k].nd + (s[k].other ? 1 : 0), s[k].other ? " (more than 6)" : "");
         for (int d = 0; d < s[k].nd; d++) LOG(" %llx/%llx x%d", (unsigned long long)s[k].pc[d], (unsigned long long)s[k].lr[d], s[k].n[d]);
         LOG("\n");
+        for (int r = 0; r < s[k].rnd; r++) {  // (host instruction pointers: a game function f_<addr>, a runtime function, or a library)
+            extern const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c
+            uint64_t off = 0;
+            const char *nm = rt_host_fn_name(s[k].rip[r], &off);
+            if (!nm) nm = plat_symbol(s[k].rip[r], &off);
+            LOG("%s   thread %llu host rip %llx %s+%#llx x%d\n", prefix, (unsigned long long)s[k].t->id, (unsigned long long)s[k].rip[r],
+                nm ? nm : "?", (unsigned long long)off, s[k].rn[r]);
+        }
     }
 }
 static bool (*hang_check_fn)(uint64_t limit_ns, char *why, size_t n);
