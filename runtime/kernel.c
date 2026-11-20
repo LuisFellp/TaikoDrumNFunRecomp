@@ -273,7 +273,8 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     t->obj.type = KOBJ_THREAD;
     t->entry = entry;
     t->prio = prio;
-    t->core = core < 0 ? 0 : core;
+    t->core = core < 0 ? 0 : core;  // (-2: the process default core, 0 in main.npdm)
+    t->core_mask = 1ull << (t->core & 63);
     t->cpu.x[0] = arg;
     t->cpu.sp = stack_top & ~15ull;
     t->cpu.excl_addr = ~0ull;
@@ -289,11 +290,38 @@ static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int
     return t;
 }
 
+// LARECOMP_PIN_BY_CORE=1 (experiment, Windows, off by default): each game thread runs only on the host CPUs of the core(s) the game gave it
+// (CreateThread's core, main.npdm's default core for -2, then SetThreadCoreMask), so threads the game keeps on one core do not run at the
+// same time, as on the Switch (a core runs one thread at a time; the guest cores 0..3 are host logical CPUs 2, 4, 6, 8: one per physical
+// core on an SMT machine). The host still time-slices them: Horizon schedules by strict priority, this does not.
+// Written from what the Horizon kernel does and from the game's own requests (the log's CreateThread / SetThreadCoreMask lines).
+static int g_pin_by_core = -1;
+static void pin_thread(KThread *t) {
+#ifdef _WIN32
+    if (g_pin_by_core < 0) {
+        const char *e = getenv("LARECOMP_PIN_BY_CORE");
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        g_pin_by_core = e && *e && atoi(e) != 0 && si.dwNumberOfProcessors >= 10;
+        if (e && *e && atoi(e) != 0)
+            LOG("[kernel] LARECOMP_PIN_BY_CORE: %s (%lu logical CPUs; guest cores 0..3 -> host CPUs 2, 4, 6, 8)\n", g_pin_by_core ? "on" : "off: needs 10 or more logical CPUs", (unsigned long)si.dwNumberOfProcessors);
+    }
+    if (!g_pin_by_core || !t->started || !t->host) return;
+    DWORD_PTR m = 0;
+    for (int c = 0; c < 4; c++)
+        if (t->core_mask & (1ull << c)) m |= (DWORD_PTR)1 << (2 * (c + 1));
+    if (m) SetThreadAffinityMask((HANDLE)t->host, m);
+#else
+    (void)t;
+#endif
+}
+
 static void thread_start(KThread *t) {
 #ifdef _WIN32
     t->host = guest_thread_create(thread_main, t, 256u << 20);
     if (!t->host) FATAL("Could not create a game thread.\n");
     t->started = true;
+    pin_thread(t);
 #else
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -744,7 +772,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x08: {  // CreateThread(_, entry, arg, stack_top, prio, core)
         KThread *t = thread_new(x[1], x[2], x[3], (int)x[4], (int)(int32_t)x[5]);
         t->handle = kernel_new_handle(&t->obj);
-        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d -> %x\n", x[1], x[3], (int)x[4], t->handle);
+        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d core=%d -> %x\n", x[1], x[3], (int)x[4], (int)(int32_t)x[5], t->handle);
         x[0] = R_OK;
         x[1] = t->handle;
         break;
@@ -787,7 +815,18 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[2] = 0xF;
         break;
     }
-    case 0x0F: x[0] = R_OK; break;  // SetThreadCoreMask
+    case 0x0F: {  // SetThreadCoreMask(handle, ideal core, affinity mask): logged; applied only with LARECOMP_PIN_BY_CORE (pin_thread)
+        KObject *o = handle_get((uint32_t)x[0]);
+        LOG("[kernel] SetThreadCoreMask thread %llu ideal=%d mask=%llx\n", o ? (unsigned long long)((KThread *)o)->id : 0ull, (int)(int32_t)x[1], x[2]);
+        if (o && o->type == KOBJ_THREAD && g_pin_by_core > 0) {  // (GetCurrentProcessorNumber stays as before with the experiment off)
+            KThread *th = (KThread *)o;
+            if ((int32_t)x[1] >= 0) th->core = (int)(int32_t)x[1];
+            if (x[2]) th->core_mask = x[2];
+            pin_thread(th);
+        }
+        x[0] = R_OK;
+        break;
+    }
     case 0x10: x[0] = t_cur->core; break;  // GetCurrentProcessorNumber
     case 0x11: case 0x12: case 0x17: {  // SignalEvent / ClearEvent / ResetSignal
         pthread_mutex_lock(&g_klock);

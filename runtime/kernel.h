@@ -29,6 +29,7 @@ struct KThread {
     uint64_t entry, tlr, id;
     uint32_t handle;
     int prio, core;
+    uint64_t core_mask;  // the cores the game allows it on (CreateThread core, SetThreadCoreMask): 1 << core until the game says more
     bool cancel, in_sync_wait;
     bool is_main;  // the process's main thread (kernel_create_main_thread)
     // wait state (protected by g_klock)
