@@ -215,8 +215,9 @@ Reproduced at 60 Hz (so not the rate, not the mini-game clock patch: its scale i
 accessing 0x28 in guest f_70005f54f0 (x20 = 0: the object returned by f_70005f8b60(1, id), a lookup that returns null when the entry
 is gone, is used without a check; x19 = this is valid), right after the save mount / a hwopus decoder open, leaving the results screen.
 Same pc, lr and registers each time. First read as deterministic; THE SINGLE-CORE RUN CONTRADICTS THAT: 120 Hz with every thread on one CPU
-(scripts/taiko_crash_ab.ps1 -Case 3) played 10 mini-games to the end of the results screen in a 16 min session with NO crash (normal runs: 3 of 3
-sessions crashed there; P(0 of 10) < 1e-6 at 80 % per exit), 120 fps median, mini-game clock 0.9999 over 767 s. So the crash needs threads running
+(scripts/taiko_crash_ab.ps1 -Case 3) played 10 mini-games to the end of the results screen in a 16 min session with NO crash (normal runs: 3 crashes
+in 4 sessions with a mini-game; the 4th had one exit and none; about 55 % per exit, so P(0 of 10) is about 1e-4, not 1e-7 as first written), 120 fps
+median, mini-game clock 0.9999 over 767 s. So the crash needs threads running
 in parallel: a race (an object destroyed or not yet published while another thread looks it up). Same direction as the boot hang (0/30 pinned vs 2/30).
 Pinning also changes all timing, so this is strong evidence, not proof of the mechanism. The crash report now prints the guest call chain
 ("guest frames:", runtime/dispatch.c). Callers of f_70005f54f0: 70005f53c4, 70005f53dc, 70005f59c4, 70005f5b14. Runtime vs Horizon: guest threads are
@@ -224,3 +225,13 @@ host threads running in parallel on all cores; the guest core is only stored; pl
 signal wakes. Horizon: 3 app cores, a thread stays on its core, strict priority preemption per core. Not fixed.
 Sound: LARECOMP_AUDIO_GAIN empty (PowerShell 7 SetEnvironmentVariable(name, $null) leaves an EMPTY variable for a child) was read as gain 0;
 the game now treats an empty value as unset and the scripts use Remove-Item Env:.
+
+## Thread cores (2026-11-20)
+The game asks for real cores (logged by kernel.c): of the first 11 threads 10 use CreateThread core -2 (the process default: main.npdm says default
+core 0, main thread priority 44) and one core 3; then SetThreadCoreMask: one thread ideal 1 (mask 2), one ideal 3 (mask 8), three floating
+(ideal -1, mask 7). Until now the runtime stored every thread as core 0 and ignored SetThreadCoreMask. Experiment LARECOMP_PIN_BY_CORE=1
+(Windows, off by default, commit 0dc3558): each guest thread runs on the host CPUs of its guest core(s) (cores 0..3 -> logical CPUs 2, 4, 6, 8), so
+threads the game keeps on one core never run at once (Horizon: one thread per core; this still time-slices, no strict priority). 120 fps held in a
+25 s boot. Tests: scripts/taiko_boot_stat.ps1 (boot statistics: -PinByCore, -Cpu n) and scripts/taiko_crash_ab.ps1 (needs a player; add a case for it).
+Reference read: docs/REFERENCES.md (Triforce, GPL: ideas only).
+
