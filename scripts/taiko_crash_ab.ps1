@@ -5,11 +5,12 @@
 #   .\scripts\taiko_crash_ab.ps1 -Case 2 -Game <folder>   120 Hz, mini-game clock NOT patched (LARECOMP_TAIKO_MINI_SCALE=1): it runs 2x
 #   .\scripts\taiko_crash_ab.ps1 -Case 3 -Game <folder>   120 Hz, patched, every thread of the game on ONE host core (CPU 2)
 #   .\scripts\taiko_crash_ab.ps1 -Case 4 -Game <folder>   120 Hz, patched, as normal (the case that crashed)
+#   .\scripts\taiko_crash_ab.ps1 -Case 5 -Game <folder>   120 Hz, patched, each thread on the host CPU of the core the game gave it (LARECOMP_PIN_BY_CORE=1)
 #
 # Output: scripts\out\ab<case>_game.log (everything the game prints), ab<case>_mini.csv / _play.csv (clocks). The summary says if the
 # game crashed (and where) or exited normally.
 param(
-    [Parameter(Mandatory)] [ValidateSet(1, 2, 3, 4)] [int]$Case,
+    [Parameter(Mandatory)] [ValidateSet(1, 2, 3, 4, 5)] [int]$Case,
     [Parameter(Mandatory)] [string]$Game,
     [int]$Cpu = 2
 )
@@ -21,18 +22,19 @@ Remove-Item "${prefix}_*" -ErrorAction SilentlyContinue
 $Game = (Resolve-Path $Game).Path
 $hz = if ($Case -eq 1) { 60 } else { 120 }
 
-$names = 'LARECOMP_TAIKO_HZ', 'LARECOMP_TAIKO_CLOCK_LOG', 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_NO_LAUNCHER', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT', 'LARECOMP_AUDOUT_WAV'
+$names = 'LARECOMP_TAIKO_HZ', 'LARECOMP_TAIKO_CLOCK_LOG', 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_NO_LAUNCHER', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT', 'LARECOMP_AUDOUT_WAV', 'LARECOMP_PIN_BY_CORE'
 $saved = @{}
 foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 try {
     # a clean slate for the run: nothing left over from other tests in this terminal
-    foreach ($n in 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }  # (not SetEnvironmentVariable($n, $null): the child would get an EMPTY variable)
+    foreach ($n in 'LARECOMP_TAIKO_MINI_SCALE', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_DATA_ROOT', 'LARECOMP_PIN_BY_CORE') { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }  # (not SetEnvironmentVariable($n, $null): the child would get an EMPTY variable)
     $env:LARECOMP_NO_LAUNCHER = '1'
     $env:LARECOMP_TAIKO_HZ = "$hz"
     $env:LARECOMP_TAIKO_CLOCK_LOG = $prefix
     $env:LARECOMP_AUDOUT_WAV = "${prefix}_audout.raw"  # what the game hands to the audio device (see audio_peaks.ps1 in this folder)
     if ($Case -eq 2) { $env:LARECOMP_TAIKO_MINI_SCALE = '1' }
-    "Case ${Case}: $hz Hz" + $(switch ($Case) { 2 { ', mini-game clock unpatched' } 3 { ", all threads on CPU $Cpu" } default { '' } })
+    if ($Case -eq 5) { $env:LARECOMP_PIN_BY_CORE = '1' }
+    "Case ${Case}: $hz Hz" + $(switch ($Case) { 2 { ', mini-game clock unpatched' } 3 { ", all threads on CPU $Cpu" } 5 { ', each thread on the CPU of its guest core' } default { '' } })
     $p = Start-Process -FilePath (Join-Path $repo 'build\lasrecomp.exe') -ArgumentList '--play', "`"$Game`"" -WorkingDirectory $repo -PassThru `
         -RedirectStandardError "${prefix}_game.log" -RedirectStandardOutput "${prefix}_game_out.log"
     $null = $p.Handle
