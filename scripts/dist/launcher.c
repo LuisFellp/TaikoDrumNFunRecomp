@@ -99,6 +99,8 @@ int main(void) {
     SetEnvironmentVariableA("LARECOMP_TAIKO_CLOCK_LOG", prefix);
     snprintf(tmp, sizeof tmp, "%s_lumen.txt", prefix);
     SetEnvironmentVariableA("LARECOMP_TAIKO_LUMEN_LOG", tmp);
+    snprintf(tmp, sizeof tmp, "%s_crumbs.txt", prefix);  // every file opened, button pressed, save mounted and sound started, with its time
+    SetEnvironmentVariableA("LARECOMP_CRUMBS", tmp);
     SetEnvironmentVariableA("LARECOMP_LOG_HITCH_MS", HZ == 120 ? "12" : "24");
     SetEnvironmentVariableA("LARECOMP_LOG_PACE", "1");
     SetEnvironmentVariableA("LARECOMP_NO_LAUNCHER", "1");

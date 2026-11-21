@@ -12,19 +12,24 @@ param(
     [switch]$PinByCore,
     [int]$Cpu = -1,
     [string]$Game = 'C:\Users\luis1\taikorecomp\dump-console\taikodnf',
-    [int]$Timeout = 35
+    [int]$Timeout = 35,
+    [string[]]$ExtraEnv = @(),   # NAME=value pairs for the game (for example LARECOMP_MEM_LOCK=0 LARECOMP_REGION_CHECK=1)
+    [string]$Tag = ''            # added to the label (and the log names) to tell runs apart
 )
 $repo = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $PSScriptRoot 'out'
 New-Item -ItemType Directory -Force $out | Out-Null
 $label = "${Hz}hz" + $(if ($PinByCore) { '_pin' } elseif ($Cpu -ge 0) { "_cpu$Cpu" } else { '_base' })
-$names = 'LARECOMP_HIDDEN', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_NO_LAUNCHER', 'LARECOMP_TAIKO_HZ', 'LARECOMP_PIN_BY_CORE'
+if ($Tag) { $label += "_$Tag" }
+$names = @('LARECOMP_HIDDEN', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_NO_LAUNCHER', 'LARECOMP_TAIKO_HZ', 'LARECOMP_PIN_BY_CORE') + @($ExtraEnv | ForEach-Object { ($_ -split '=', 2)[0] })
 $saved = @{}
 foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 $ok = 0; $bad = @()
 try {
     $env:LARECOMP_HIDDEN = '1'; $env:LARECOMP_AUDIO_GAIN = '0'; $env:LARECOMP_NO_LAUNCHER = '1'; $env:LARECOMP_TAIKO_HZ = "$Hz"
     if ($PinByCore) { $env:LARECOMP_PIN_BY_CORE = '1' } else { Remove-Item Env:LARECOMP_PIN_BY_CORE -ErrorAction SilentlyContinue }
+    foreach ($e in $ExtraEnv) { $kv = $e -split '=', 2; Set-Item "Env:$($kv[0])" $kv[1] }
+    $overlapBoots = 0; $overlapTotal = 0
     for ($i = 1; $i -le $Runs; $i++) {
         $log = Join-Path $out "bootstat_${label}_$i.log"
         $p = Start-Process (Join-Path $repo 'build\lasrecomp.exe') -ArgumentList '--play', "`"$Game`"" -PassThru -NoNewWindow `
@@ -39,14 +44,20 @@ try {
                 if ($m -and [int]$m.Matches[0].Groups[1].Value -ge 1200) { $booted = $true; break }
             }
         }
-        if (-not $p.HasExited) { Stop-Process $p -Force }
-        $p.WaitForExit()
+        # no game may be left behind (a hung boot holds 2 GB): kill, wait, and force the whole tree if it is still there
+        if (-not $p.HasExited) { Stop-Process $p -Force -ErrorAction SilentlyContinue }
+        if (-not $p.WaitForExit(8000)) { & taskkill /F /T /PID $p.Id 2>&1 | Out-Null; $null = $p.WaitForExit(8000) }
+        if (-not $p.HasExited) { "WARNING: process $($p.Id) did not exit" }
         $crash = Select-String -Path $log -Pattern '^\*\*\* exception' -Quiet
-        if ($booted -and -not $crash) { $ok++; Remove-Item $log, "$log.out" -ErrorAction SilentlyContinue }
+        $ov = @(Select-String -Path $log -Pattern '^\[regions\] OVERLAP').Count   # (LARECOMP_REGION_CHECK=1: a region added over another)
+        if ($ov) { $overlapBoots++; $overlapTotal += $ov }
+        if ($booted -and -not $crash -and -not $ov) { $ok++; Remove-Item $log, "$log.out" -ErrorAction SilentlyContinue }
+        elseif ($booted -and -not $crash) { $ok++; Remove-Item "$log.out" -ErrorAction SilentlyContinue }   # (booted, but the log with an overlap is kept)
         else { $bad += $i; Remove-Item "$log.out" -ErrorAction SilentlyContinue }
-        "run $i/$Runs : " + $(if ($booted -and -not $crash) { 'booted' } else { 'DID NOT BOOT' + $(if ($crash) { ' (crash)' } else { '' }) })
+        "run $i/$Runs : " + $(if ($booted -and -not $crash) { 'booted' } else { 'DID NOT BOOT' + $(if ($crash) { ' (crash)' } else { '' }) }) + $(if ($ov) { "  [$ov region overlaps]" } else { '' })
     }
 } finally {
+    if ($p -and -not $p.HasExited) { & taskkill /F /T /PID $p.Id 2>&1 | Out-Null }   # (stopped in the middle of a run: the game goes with it)
     foreach ($n in $names) { if ($null -eq $saved[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } else { Set-Item "Env:$n" $saved[$n] } }
 }
-"RESULT $label : $ok of $Runs booted; did not boot: " + $(if ($bad) { $bad -join ', ' } else { 'none' })
+"RESULT $label : $ok of $Runs booted; did not boot: " + $(if ($bad) { $bad -join ', ' } else { 'none' }) + $(if ($ExtraEnv -match 'REGION_CHECK') { "; boots with a region overlap: $overlapBoots ($overlapTotal overlaps)" } else { '' })
