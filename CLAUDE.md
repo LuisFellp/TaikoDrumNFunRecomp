@@ -296,3 +296,10 @@ Research knob LARECOMP_ALIAS_MB=<n> (kernel.c, GetInfo(3) only, can only shrink)
 f_70005f7850+239 (same 0x70005f.. object-manager family as the results-screen crash, called from 70005f7794 <- 70005f1c04). The game maps far beyond 1 GB, so its allocator
 fails and an object comes back null that is then used. NEW LEAD: the results-screen crash may be the same null, from an allocation that fails when the 4 GB region is
 fragmented or full (do our UnmapPhysicalMemory / region table really free the range?). Next: log the alias-region usage over time and at the crash; test 2 GB for the overlap rate.
+
+## Alias region size: the prediction held (2026-11-21, 60 Hz, 30 boots each, same session, LARECOMP_REGION_CHECK=1)
+Default 4 GB alias region: 15 of 30 boots had a region overlap (18 overlaps). LARECOMP_ALIAS_GB=32 (region behind the window, rt_alias_*() in kernel.c): 2 of 30 (2 overlaps).
+8x the region, about 7x fewer boots with an overlap, which is what the hypothesis predicts. Both runs: 30 of 30 booted (the HID readers replacement hides the hang either way).
+The 2 that remain have the same shape (a 0x1000 shared memory at ...4000, a 22 to 36 MB VammManager map over it later): chance collisions that a larger region makes rarer, not zero.
+NOT decided: making 32 GB the default for Taiko (a layout change: the window grows from 12.5 to 44.5 GB of reserved address space; nothing is committed). Needs the user's OK.
+Still open: whether the results-screen crash needs the overlap (it needs a player to catch one with the new reports; test with LARECOMP_ALIAS_GB=32 for fewer crashes).
