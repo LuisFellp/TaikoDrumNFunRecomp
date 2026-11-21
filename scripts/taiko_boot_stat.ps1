@@ -26,6 +26,7 @@ $names = @('LARECOMP_HIDDEN', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_NO_LAUNCHER', 'LA
 $saved = @{}
 foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 $ok = 0; $bad = @(); $aborted = $false
+$before = @(Get-Process lasrecomp -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })   # (games already running before this script: not ours)
 try {
     $env:LARECOMP_HIDDEN = '1'; $env:LARECOMP_AUDIO_GAIN = '0'; $env:LARECOMP_NO_LAUNCHER = '1'; $env:LARECOMP_TAIKO_HZ = "$Hz"
     if ($PinByCore) { $env:LARECOMP_PIN_BY_CORE = '1' } else { Remove-Item Env:LARECOMP_PIN_BY_CORE -ErrorAction SilentlyContinue }
@@ -50,6 +51,12 @@ try {
         if (-not $p.HasExited) { Stop-Process $p -Force -ErrorAction SilentlyContinue }
         if (-not $p.WaitForExit(8000)) { & taskkill /F /T /PID $p.Id 2>&1 | Out-Null; $null = $p.WaitForExit(8000) }
         if (-not $p.HasExited) { "WARNING: process $($p.Id) did not exit" }
+        # the game starts itself again when the guest window's address range is taken (main.c REEXEC): that child is not under $p, so taskkill /T on the
+        # parent missed it and it ran on hidden for hours. Kill what appeared since the script started (never what was already running).
+        foreach ($g in @(Get-Process lasrecomp -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })) {
+            & taskkill /F /PID $g.Id 2>&1 | Out-Null
+            $null = $g.WaitForExit(8000)
+        }
         # no display for the GPU (the screen is locked or off): every run would fail the same way, and that is not a hang. Stop, do not count it.
         if (Select-String -Path $log -Pattern 'vkGetPhysicalDeviceSurfaceCapabilitiesKHR.*failed|vkCreateSwapchainKHR.*failed' -Quiet) {
             Remove-Item $log, "$log.out" -ErrorAction SilentlyContinue

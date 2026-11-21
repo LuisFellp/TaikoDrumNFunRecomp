@@ -303,3 +303,11 @@ Default 4 GB alias region: 15 of 30 boots had a region overlap (18 overlaps). LA
 The 2 that remain have the same shape (a 0x1000 shared memory at ...4000, a 22 to 36 MB VammManager map over it later): chance collisions that a larger region makes rarer, not zero.
 NOT decided: making 32 GB the default for Taiko (a layout change: the window grows from 12.5 to 44.5 GB of reserved address space; nothing is committed). Needs the user's OK.
 Still open: whether the results-screen crash needs the overlap (it needs a player to catch one with the new reports; test with LARECOMP_ALIAS_GB=32 for fewer crashes).
+
+## 32 GB alias region is now the default for Taiko (user's OK 2026-11-21)
+kernel.c rt_alias_*() / rt.h: the alias region is 32 GB behind the window (window 12.5 -> 44.5 GB of reserved address space, nothing committed); LARECOMP_ALIAS_GB=0 restores the
+old 4 GB inside the window, =n sets n GB (max 48). Validation with no research variables: 60 Hz 20 of 20 booted (3 with an overlap), 120 Hz 10 of 10 (0). With the A/B: 5 of 60 boots
+with an overlap at 32 GB against 15 of 30 at 4 GB.
+Side effect seen: the larger window meets memory Windows already reserved a bit more often ("started again (try 1): the guest address range was in use", main.c REEXEC: the game
+restarts itself, which works). That child is NOT under the process the test script started: taskkill /T on the parent left 3 hidden games running for up to an hour; found by
+their open log files (a log's creation time = the process's start time). scripts/taiko_boot_stat.ps1 now kills every lasrecomp.exe that appeared since it started (never one that was already running).

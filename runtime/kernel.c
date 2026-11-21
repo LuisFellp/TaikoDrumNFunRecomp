@@ -112,15 +112,15 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 
 // ------------------------------------------------------------------ memory map
 // Layout of the alias region (rt.h): the default is 4 GB inside the 12.5 GB window, where the guest's own allocator (VammManager) and the game's
-// shared memories pick random addresses and sometimes land on each other. Horizon's is much larger. LARECOMP_ALIAS_GB=<n> (research) puts an
-// n GB region behind the window (the window grows by n GB: it is only reserved). Read once, before the window is reserved.
+// shared memories pick random addresses and sometimes land on each other. Horizon's is much larger. The alias region is 32 GB behind the window by default
+// (the window grows by that much: it is only reserved); LARECOMP_ALIAS_GB=<n> sets n GB, 0 restores the old layout. Read once, before the window is reserved.
 #define ALIAS_BIG_AT 0x0320000000ull
 static uint64_t alias_big_gb(void) {
     static int init;
     static uint64_t gb;
     if (!init) {
         const char *e = getenv("LARECOMP_ALIAS_GB");
-        gb = (e && *e) ? strtoull(e, NULL, 0) : 0;
+        gb = (e && *e) ? strtoull(e, NULL, 0) : 32;  // (default 32 GB, user's OK 2026-11-21 after the A/B: 15 of 30 boots with an overlap at 4 GB, 2 of 30 at 32 GB; 0 = the old 4 GB inside the window)
         if (gb > 48) gb = 48;  // (guest addresses stay under 2^39)
         init = 1;
     }
