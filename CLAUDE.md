@@ -287,3 +287,12 @@ BEFORE the first svcGetInfo(2/3) (then the manager did not exist yet and does no
 Overnight: scripts/taiko_when_display.ps1 waits for a display (a locked / off screen makes the GPU fail at start: not a result), then runs 12 boots with the trail.
 Morning order: (1) read scripts/out/when_display.txt and run analyze_vamm_order.py on scripts/out/bootstat_60hz_base_vamm_*.crumbs; (2) test the alias-size
 prediction (an env knob first); (3) a crash at the end of a results screen with the new reports (the user plays: taiko_crash_ab.ps1 -Case 4).
+
+## Alias region test (2026-11-21, morning)
+Event trail of 12 boots at 60 Hz (2 overlaps): in both, a small shared memory (HID, 0x1000 / 0x40000) is mapped by thread 80 at a random-looking address inside the alias
+region (0x71...), and 0.3 to 0.7 s later thread 83 (VammManager::AllocateMemoryPages, 22 to 72 MB) maps over it: not a timing race between the two calls, but two
+independent address choices in a small region. Consistent with the hypothesis, not proof.
+Research knob LARECOMP_ALIAS_MB=<n> (kernel.c, GetInfo(3) only, can only shrink): at 1024 MB 30 of 30 boots crash at once, c0000005 accessing 0x28 in
+f_70005f7850+239 (same 0x70005f.. object-manager family as the results-screen crash, called from 70005f7794 <- 70005f1c04). The game maps far beyond 1 GB, so its allocator
+fails and an object comes back null that is then used. NEW LEAD: the results-screen crash may be the same null, from an allocation that fails when the 4 GB region is
+fragmented or full (do our UnmapPhysicalMemory / region table really free the range?). Next: log the alias-region usage over time and at the crash; test 2 GB for the overlap rate.

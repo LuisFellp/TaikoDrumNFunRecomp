@@ -1043,7 +1043,17 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 0: v = 0xF; break;
         case 1: v = 0xFFFFFFFFFFFFFFFFull; break;
         case 2: v = ALIAS_BASE; break;
-        case 3: v = ALIAS_SIZE; break;
+        case 3: {  // research: LARECOMP_ALIAS_MB=<n> reports a smaller alias region (the overlap rate should grow in proportion; see CLAUDE.md "Why the memory overlaps")
+            static uint64_t alias_size;
+            if (!alias_size) {
+                const char *e = getenv("LARECOMP_ALIAS_MB");
+                uint64_t mb = (e && *e) ? strtoull(e, NULL, 0) : 0;
+                alias_size = (mb && mb * 0x100000ull < ALIAS_SIZE) ? mb * 0x100000ull : ALIAS_SIZE;
+                if (alias_size != ALIAS_SIZE) LOG("[kernel] research: alias region reported as %llu MB\n", (unsigned long long)(alias_size >> 20));
+            }
+            v = alias_size;
+            break;
+        }
         case 4: v = HEAP_BASE; break;
         case 5: v = HEAP_MAX; break;
         case 6: case 21: v = 0xCD500000ull; break;  // application memory (3.2 GB, as on hardware)
