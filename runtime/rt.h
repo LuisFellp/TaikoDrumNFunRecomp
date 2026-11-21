@@ -32,7 +32,16 @@ static inline void __attribute__((format(printf, 1, 2))) rt_log(const char *fmt,
 // process has room, picked at startup (main.c), with the same layout inside it. The game code is then generated with
 // gen.py --dyn-base, and the address tables (game_addresses.c, dispatch.c) are moved from GUEST_CANON to GUEST_LO.
 #define GUEST_CANON  0x7000000000ull   // where the window starts by default: the game code's own addresses
+#ifdef GAME_TAIKO
+// Research (LARECOMP_ALIAS_GB=<n>, kernel.c): the alias region moves behind the window and becomes n GB, so the window grows by n GB (it is only reserved;
+// memory is committed per region). Off: the layout below, a 4 GB alias region inside it.
+uint64_t rt_guest_size(void);
+uint64_t rt_alias_base(void);
+uint64_t rt_alias_size(void);
+#define GUEST_SIZE   rt_guest_size()
+#else
 #define GUEST_SIZE   0x0320000000ull
+#endif
 #ifdef LARECOMP_DYN_BASE
 extern uint64_t g_guest_lo;
 #define GUEST_LO     g_guest_lo
@@ -54,8 +63,13 @@ extern uint64_t g_guest_lo;
 #define TLS_SIZE     0x0000100000ull
 #define HLE_HEAP     (GUEST_LO + 0x0092000000ull)   // guest-visible memory owned by host code
 #define HLE_HEAP_SIZE 0x000E000000ull
+#ifdef GAME_TAIKO
+#define ALIAS_BASE   rt_alias_base()   // alias region (svcMapMemory targets)
+#define ALIAS_SIZE   rt_alias_size()
+#else
 #define ALIAS_BASE   (GUEST_LO + 0x0100000000ull)   // alias region (svcMapMemory targets)
 #define ALIAS_SIZE   0x0100000000ull
+#endif
 #define HEAP_BASE    (GUEST_LO + 0x0240000000ull)
 #define HEAP_MAX     0x00D0000000ull   // 3.25 GB
 

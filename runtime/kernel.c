@@ -111,6 +111,25 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 }
 
 // ------------------------------------------------------------------ memory map
+// Layout of the alias region (rt.h): the default is 4 GB inside the 12.5 GB window, where the guest's own allocator (VammManager) and the game's
+// shared memories pick random addresses and sometimes land on each other. Horizon's is much larger. LARECOMP_ALIAS_GB=<n> (research) puts an
+// n GB region behind the window (the window grows by n GB: it is only reserved). Read once, before the window is reserved.
+#define ALIAS_BIG_AT 0x0320000000ull
+static uint64_t alias_big_gb(void) {
+    static int init;
+    static uint64_t gb;
+    if (!init) {
+        const char *e = getenv("LARECOMP_ALIAS_GB");
+        gb = (e && *e) ? strtoull(e, NULL, 0) : 0;
+        if (gb > 48) gb = 48;  // (guest addresses stay under 2^39)
+        init = 1;
+    }
+    return gb;
+}
+uint64_t rt_guest_size(void) { return ALIAS_BIG_AT + (alias_big_gb() << 30); }
+uint64_t rt_alias_base(void) { return GUEST_LO + (alias_big_gb() ? ALIAS_BIG_AT : 0x0100000000ull); }
+uint64_t rt_alias_size(void) { return alias_big_gb() ? alias_big_gb() << 30 : 0x0100000000ull; }
+
 typedef struct { uint64_t addr, size; uint32_t type, perm; uint64_t tid, ns; } Region;  // (tid, ns: the thread that added it and when, for the overlap diagnostic)
 static Region regions[16384];  // (a game maps and unmaps small regions all the time: Taiko sits near 700 before its first song)
 // The memory svcs (SetHeapSize, MapMemory, QueryMemory, Map/UnmapSharedMemory, Map/UnmapPhysicalMemory) run on the game's threads in parallel here;
@@ -1049,7 +1068,8 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
                 const char *e = getenv("LARECOMP_ALIAS_MB");
                 uint64_t mb = (e && *e) ? strtoull(e, NULL, 0) : 0;
                 alias_size = (mb && mb * 0x100000ull < ALIAS_SIZE) ? mb * 0x100000ull : ALIAS_SIZE;
-                if (alias_size != ALIAS_SIZE) LOG("[kernel] research: alias region reported as %llu MB\n", (unsigned long long)(alias_size >> 20));
+                LOG("[kernel] alias region reported: %llx + %llu MB%s (guest window %llx-%llx)\n", (unsigned long long)ALIAS_BASE, (unsigned long long)(alias_size >> 20),
+                    alias_size != ALIAS_SIZE ? " (research: LARECOMP_ALIAS_MB)" : "", (unsigned long long)GUEST_LO, (unsigned long long)GUEST_HI);
             }
             v = alias_size;
             break;
