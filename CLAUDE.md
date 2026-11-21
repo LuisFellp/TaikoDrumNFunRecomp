@@ -235,3 +235,24 @@ threads the game keeps on one core never run at once (Horizon: one thread per co
 25 s boot. Tests: scripts/taiko_boot_stat.ps1 (boot statistics: -PinByCore, -Cpu n) and scripts/taiko_crash_ab.ps1 (needs a player; add a case for it).
 Reference read: docs/REFERENCES.md (Triforce, GPL: ideas only).
 
+## Boot hang: the memory map (2026-11-20) - strong evidence, fix not yet validated
+Hang report (host rip sampler): thread 80 spins INSIDE the game function f_700823c3f0 (sdk module): a lock-free read of a 17-entry ring of 0x68-byte
+states from the HID shared memory (ring at x8 + 0x2588, count at +0x2580; it retries until the sampling numbers are consecutive). In the hung boots the
+memory it reads is not HID data (patterns like aaaaaaac00000000, 4924924924...), the pointer is always shmem base + 0xda00.
+Cause found in kernel.c: MapPhysicalMemory (svc 0x2C) memset()s the range and adds it to the region table WITHOUT checking that the range is free (Horizon
+refuses with InvalidCurrentMemory and the game's allocator tries another address); MapSharedMemory (0x13) and MapMemory (0x04) do the same; and the
+table (regions[]) was touched by these svcs on several threads with no lock. LARECOMP_REGION_CHECK=1 (region_add logs a region added over another):
+  no lock, 60 boots at 60 Hz: 54 booted, 6 hung; 19 boots had an overlap; ALL 6 hung boots had a MapPhysicalMemory range over a 0x40000 shared memory
+  (= the HID one); the 12 surviving boots with an overlap were 8 over a 0x1000 shared memory and 4 over a 0x40000 one.
+  P(all 6 hangs among the 10 boots with a 0x40000 overlap) = C(10,6)/C(60,6) = 4e-6.
+Changes in the tree (not built / committed until the A/B run ends): mem_lock around the memory svcs (default on, LARECOMP_MEM_LOCK=0 off), region overlap
+detector (LARECOMP_REGION_CHECK=1), and LARECOMP_MEM_STRICT=1 (a map over a used range fails with 0xD401, as on Horizon). To test: B = lock on, 100 boots
+(running); C = strict, 100 boots. The pinned-by-core experiment did not change the hang rate (53/60 vs 55/60), so it is not the mechanism.
+The crash at the end of the results screen (object lookup returns null) may be the same family (a memset of a live range): NOT tested.
+
+## Breadcrumbs (written 2026-11-20, to build and test)
+runtime/breadcrumb.c: a ring of the last 512 events (romfs files opened, button changes, save mounts, sound decoders opened), printed as "[crumbs]" in the
+crash report and "[hang]" report; LARECOMP_CRUMBS=<file> writes every event of the session with its time (the scripts and the package launcher set it).
+Use: how long a load or screen took (the user's "loadings are too fast at 120 Hz, the voice 'don katsu fight' is cut"), and where an intermittent crash was.
+Boot timeline at 60 vs 120 Hz is IDENTICAL (sound segments at the same seconds and lengths, decoders opened at the same seconds): the acceleration is in
+specific scenes, not the boot. User also saw once a static vertical cut at the exact middle of the loading-tip screen at 120 Hz (cause unknown).
