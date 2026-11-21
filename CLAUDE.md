@@ -272,3 +272,18 @@ NOT fixed: the overlap itself. Other shared memories (the 0x1000 ones: unknown o
 tree (a guest mutex that does not exclude, the ABA of the CAS monitor), or something in how QueryMemory / GetInfo describe the alias region. Not tested.
 The crash at the end of the results screen: f_70005f8b60 (find-or-create an object by id) creates through VammManager::AllocateMemoryPages, the same path as every overlap,
 and the crash needs parallel threads: still the working hypothesis that it is the same family (a victim of an overlap). Not tested: needs a crash with the new reports.
+
+## Why the memory overlaps (hypothesis with a prediction, 2026-11-21) and the plan for it
+Read from the SDK: VammManagerImplByHorizon::GetReservedRegionImpl calls svcGetInfo(2) and svcGetInfo(3) = THE ALIAS REGION; VammManager::InitializeIfEnabled runs
+when svcGetInfo(16) (SystemResourceSizeTotal, main.npdm) is not 0. So the manager (an AddressSpaceAllocator with a tree of nodes) owns the whole alias region, and on
+Horizon a shared memory can only be mapped inside the alias region too. Two allocators over the same region cannot collide when it is huge (random addresses in tens
+of GB); ours is 4 GB (ALIAS_SIZE 0x100000000 in runtime/rt.h; the whole guest window is 12.8 GB because guest addresses must fit in 39 bits).
+Numbers that fit: the overlapping shared memories are all at 0x71..., inside the alias region; the manager maps a 36 or 72 MB window (1.7 % of 4 GB) and the game maps
+a few tens of shared memories: about 25 % of boots have an overlap (14 of 40; 29 of 100), which is what was measured.
+PREDICTION: the overlap rate falls in proportion to the size of the alias region. NOT tested (needs a display and a layout change: the window can grow to 64 GB at most;
+anything that touches or wipes the whole window must be checked first, e.g. the in-place reboot).
+Also to measure (the trail now logs svcGetInfo, MapSharedMemory and physical maps >= 1 MB; scripts/analyze_vamm_order.py): whether the HID shared memory is mapped
+BEFORE the first svcGetInfo(2/3) (then the manager did not exist yet and does not know about it).
+Overnight: scripts/taiko_when_display.ps1 waits for a display (a locked / off screen makes the GPU fail at start: not a result), then runs 12 boots with the trail.
+Morning order: (1) read scripts/out/when_display.txt and run analyze_vamm_order.py on scripts/out/bootstat_60hz_base_vamm_*.crumbs; (2) test the alias-size
+prediction (an env knob first); (3) a crash at the end of a results screen with the new reports (the user plays: taiko_crash_ab.ps1 -Case 4).
