@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include "hle.h"
+#include "breadcrumb.h"
 #include "kernel.h"
 #ifdef _WIN32
 #include "platform/windows_threads.h"
@@ -964,6 +965,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         s->guest_addr = x[1];  // HLE services write straight into the guest's mapping
         region_add(x[1], x[2], 6, 3);
         memev('S', x[1], x[2], 0, 0);
+        breadcrumb("MapSharedMemory %llx + %llx (thread %llu)", (unsigned long long)x[1], (unsigned long long)x[2], t_cur ? (unsigned long long)t_cur->id : 0ull);
         mem_unlock();
         if (s->on_map) s->on_map(s);
         x[0] = R_OK;
@@ -1036,6 +1038,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         uint32_t id0 = (uint32_t)x[1];
         uint64_t v = 0;
         uint32_t r = R_OK;
+        breadcrumb("svcGetInfo type %u id1 %llu (thread %llu)", id0, (unsigned long long)x[3], t_cur ? (unsigned long long)t_cur->id : 0ull);
         switch (id0) {
         case 0: v = 0xF; break;
         case 1: v = 0xFFFFFFFFFFFFFFFFull; break;
@@ -1074,6 +1077,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         memset((void *)x[0], 0, x[1]);
         region_add(x[0], x[1], 0x7, 3);
         memev('P', x[0], x[1], 0, 0);
+        if (x[1] >= 0x100000) breadcrumb("MapPhysicalMemory %llx + %llx (thread %llu)", (unsigned long long)x[0], (unsigned long long)x[1], t_cur ? (unsigned long long)t_cur->id : 0ull);
         mem_unlock();
         x[0] = R_OK;
         break;
