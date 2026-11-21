@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "../hle.h"
+#include "../breadcrumb.h"
 #include "../nvn/nvn.h"
 #include "../nvn/renderer.h"
 #include "../settings.h"
@@ -958,6 +959,7 @@ static void fill_state(Cpu *c) {
     }
     *(uint64_t *)(s + 8) = b;
     static uint64_t last_b;
+    if (b != last_b) breadcrumb("buttons %#llx -> %#llx", (unsigned long long)last_b, (unsigned long long)b);
     if (b != last_b && getenv("LARECOMP_INPUT")) LOG("[input] id %#x buttons %#llx (sampling %lld, lr %llx)\n", id, (unsigned long long)b, (long long)sampling, c->x[30]);
     last_b = b;
     *(int32_t *)(s + 16) = lx;

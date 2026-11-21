@@ -263,6 +263,7 @@ void rt_fatal_trace(void) {
         }
         fprintf(stderr, "\n");
     }
+    { extern void breadcrumb_dump(const char *prefix, int last); breadcrumb_dump("[crumbs]", 60); }  // (the trail: screens, buttons, saves, sounds)
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)
     signal(SIGABRT, SIG_DFL);

@@ -108,6 +108,7 @@ SERVICE("hwopus", hwopus) {
             extern void kernel_log_regions(void);
             static int nopen; if (nopen++ % 30 == 0) kernel_log_regions();
             LOG("[hwopus] decoder opened: %d Hz, %d channels (kernel regions %d)\n", IN(int32_t, 0), IN(int32_t, 4), kernel_region_count());
+            { extern void breadcrumb(const char *fmt, ...); breadcrumb("sound decoder opened (%d ch)", IN(int32_t, 4)); }
         }
         break;
     }

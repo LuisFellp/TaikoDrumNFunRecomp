@@ -110,8 +110,54 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
 }
 
 // ------------------------------------------------------------------ memory map
-typedef struct { uint64_t addr, size; uint32_t type, perm; } Region;
+typedef struct { uint64_t addr, size; uint32_t type, perm; uint64_t tid, ns; } Region;  // (tid, ns: the thread that added it and when, for the overlap diagnostic)
 static Region regions[16384];  // (a game maps and unmaps small regions all the time: Taiko sits near 700 before its first song)
+// The memory svcs (SetHeapSize, MapMemory, QueryMemory, Map/UnmapSharedMemory, Map/UnmapPhysicalMemory) run on the game's threads in parallel here;
+// Horizon runs them one at a time under the process's page table lock. Without it two threads adding a region take the same slot of this table
+// (one region is lost), QueryMemory reads it half moved, and a range another thread already mapped is reported free and zeroed by the next map.
+// LARECOMP_MEM_LOCK=0 turns the lock off (to compare); LARECOMP_REGION_CHECK=1 logs every region added over another one.
+static pthread_mutex_t g_mem_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_mem_lock_on = -1;
+static void mem_lock(void) {
+    if (g_mem_lock_on < 0) g_mem_lock_on = !(getenv("LARECOMP_MEM_LOCK") && atoi(getenv("LARECOMP_MEM_LOCK")) == 0);
+    if (g_mem_lock_on) pthread_mutex_lock(&g_mem_lock);
+}
+static void mem_unlock(void) {
+    if (g_mem_lock_on > 0) pthread_mutex_unlock(&g_mem_lock);
+}
+// LARECOMP_MEM_STRICT=1 (experiment): a map svc over a range that is already mapped fails with InvalidCurrentMemory, as on Horizon (the kernel checks that
+// the range is Free), and the game's allocator tries another address. Without it a map over a live region zeroes it (the HID shared memory was found
+// under a 36 MB MapPhysicalMemory). Needs the table, so it is checked under mem_lock.
+#define R_INVALID_CURRENT_MEMORY 0xD401
+static int g_mem_strict = -1;
+
+// svcGetInfo(RandomEntropy, id1 = 0..3): four 64-bit values that stay the same for the whole life of the process, as on Horizon. The SDK can read
+// the same one at two places (the address space allocator, the virtual-address memory manager) and expect the same number; this used to answer
+// with a new random number on every call. LARECOMP_ENTROPY_FRESH=1 brings the old behaviour back (to compare).
+static uint64_t g_entropy[4];
+static pthread_once_t g_entropy_once = PTHREAD_ONCE_INIT;
+static void entropy_init(void) {
+    for (int i = 0; i < 4; i++) g_entropy[i] = ((uint64_t)arc4random() << 32) | arc4random();
+}
+static uint64_t process_entropy(unsigned id1) {
+    static int fresh = -1;
+    if (fresh < 0) fresh = getenv("LARECOMP_ENTROPY_FRESH") && atoi(getenv("LARECOMP_ENTROPY_FRESH")) != 0;
+    if (fresh) return ((uint64_t)arc4random() << 32) | arc4random();
+    pthread_once(&g_entropy_once, entropy_init);
+    return g_entropy[id1 & 3];
+}
+static bool mem_refuses(const char *what, uint64_t addr, uint64_t size);  // (defined after the region table)
+
+// A history of the memory svcs (all run under mem_lock), for the overlap diagnostic: kind Q = QueryMemory (a = the address asked, r0 / r1 = the
+// range it answered), S / s = Map / UnmapSharedMemory, P / p = Map / UnmapPhysicalMemory, M / m = MapMemory / UnmapMemory.
+typedef struct { uint64_t a, size, r0, r1, tid, ns; char kind; } MemEv;
+#define MEMEV 16384
+static MemEv g_memev[MEMEV];
+static uint32_t g_memev_n;
+static void memev(char kind, uint64_t a, uint64_t size, uint64_t r0, uint64_t r1) {  // (caller holds mem_lock)
+    MemEv *e = &g_memev[g_memev_n++ % MEMEV];
+    *e = (MemEv){a, size, r0, r1, t_cur ? t_cur->id : 0, plat_now_ns(), kind};
+}
 static int nregions;
 static uint64_t heap_size;
 static uint64_t tls_used;  // (from TLS_BASE: an offset, as the window can move - rt.h)
@@ -161,6 +207,45 @@ static void region_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t per
         FATAL("too many regions\n");
     }
     plat_commit(addr, size);  // back it before the OS writes there (Windows: file reads into the heap)
+    static int check = -1;
+    if (check < 0) check = getenv("LARECOMP_REGION_CHECK") && atoi(getenv("LARECOMP_REGION_CHECK")) != 0;
+    if (check) {  // (a diagnostic: a new region that overlaps one already in the table)
+        for (int k = 0; k < nregions; k++)
+            if (regions[k].addr < addr + size && addr < regions[k].addr + regions[k].size) {
+                LOG("[regions] OVERLAP: adding %llx + %llx type %#x over %llx + %llx type %#x (that one added by thread %llu, %lld us ago; this one by thread %llu)\n",
+                    (unsigned long long)addr, (unsigned long long)size, type, (unsigned long long)regions[k].addr, (unsigned long long)regions[k].size, regions[k].type,
+                    (unsigned long long)regions[k].tid, (long long)((plat_now_ns() - regions[k].ns) / 1000), t_cur ? (unsigned long long)t_cur->id : 0ull);
+                Cpu *cpu = kernel_current_cpu();  // (who asked: the game's call chain, as in the crash report)
+                if (cpu) {
+                    char chain[400];
+                    int len = snprintf(chain, sizeof chain, "[regions]   called from lr %llx", (unsigned long long)cpu->x[30]);
+                    uint64_t fp = cpu->x[29];
+                    for (int n = 0; n < 12 && fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7) && len < (int)sizeof chain - 24; n++) {
+                        uint64_t ret = ((uint64_t *)(uintptr_t)fp)[1], next = ((uint64_t *)(uintptr_t)fp)[0];
+                        len += snprintf(chain + len, sizeof chain - (size_t)len, " <- %llx", (unsigned long long)ret);
+                        if (next <= fp) break;
+                        fp = next;
+                    }
+                    LOG("%s (thread %llu)\n", chain, t_cur ? (unsigned long long)t_cur->id : 0ull);
+                }
+                {  // what the game did with the overlapped range before: the last svcs that touched it (newest first)
+                    uint64_t lo = regions[k].addr, hi = regions[k].addr + regions[k].size, now = plat_now_ns();
+                    int shown = 0;
+                    for (uint32_t j = 0; j < MEMEV && j < g_memev_n && shown < 14; j++) {
+                        const MemEv *e = &g_memev[(g_memev_n - 1 - j) % MEMEV];
+                        bool hit = e->kind == 'Q' ? ((e->a >= lo && e->a < hi) || (e->r0 < hi && e->r0 + e->r1 > lo)) : (e->a < hi && e->a + e->size > lo);
+                        if (!hit) continue;
+                        if (e->kind == 'Q')
+                            LOG("[regions]     %lld us ago, thread %llu: QueryMemory %llx -> free/used range %llx + %llx\n", (long long)((now - e->ns) / 1000),
+                                (unsigned long long)e->tid, (unsigned long long)e->a, (unsigned long long)e->r0, (unsigned long long)e->r1);
+                        else
+                            LOG("[regions]     %lld us ago, thread %llu: %c %llx + %llx\n", (long long)((now - e->ns) / 1000), (unsigned long long)e->tid, e->kind,
+                                (unsigned long long)e->a, (unsigned long long)e->size);
+                        shown++;
+                    }
+                }
+            }
+    }
     if (type == 0x7) {  // physical memory: the kernel keeps contiguous blocks as one (Taiko maps hundreds of 64 KB blocks)
         for (int k = 0; k < nregions; k++) {
             Region *r = &regions[k];
@@ -179,7 +264,7 @@ static void region_add(uint64_t addr, uint64_t size, uint32_t type, uint32_t per
     }
     int i = nregions++;
     while (i > 0 && regions[i - 1].addr > addr) { regions[i] = regions[i - 1]; i--; }
-    regions[i] = (Region){addr, size, type, perm};
+    regions[i] = (Region){addr, size, type, perm, t_cur ? t_cur->id : 0, plat_now_ns()};
 }
 
 static void region_remove(uint64_t addr) {
@@ -206,6 +291,18 @@ static void region_remove_range(uint64_t addr, uint64_t size, uint32_t type) {
         if (r.addr + r.size > end) region_add(end, r.addr + r.size - end, r.type, r.perm);
         i = 0;  // (the table changed under us: start over, it is short)
     }
+}
+
+static bool mem_refuses(const char *what, uint64_t addr, uint64_t size) {  // (caller holds mem_lock)
+    if (g_mem_strict < 0) g_mem_strict = getenv("LARECOMP_MEM_STRICT") && atoi(getenv("LARECOMP_MEM_STRICT")) != 0;
+    if (!g_mem_strict) return false;
+    for (int k = 0; k < nregions; k++)
+        if (regions[k].addr < addr + size && addr < regions[k].addr + regions[k].size) {
+            LOG("[regions] %s %llx + %llx refused: overlaps %llx + %llx type %#x\n", what, (unsigned long long)addr, (unsigned long long)size,
+                (unsigned long long)regions[k].addr, (unsigned long long)regions[k].size, regions[k].type);
+            return true;
+        }
+    return false;
 }
 
 static void query_memory(uint64_t addr, uint64_t out) {
@@ -745,26 +842,38 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x01: {  // SetHeapSize
         uint64_t size = x[1];
         if (size > HEAP_MAX) { x[0] = R_OUT_OF_RESOURCE; break; }
+        mem_lock();
         heap_size = size;
         region_remove(HEAP_BASE);
         if (size) region_add(HEAP_BASE, size, 5, 3);
+        mem_unlock();
         x[0] = R_OK;
         x[1] = HEAP_BASE;
         break;
     }
     case 0x02: case 0x03: x[0] = R_OK; break;  // SetMemoryPermission / SetMemoryAttribute
     case 0x04:  // MapMemory(dst, src, size): src is inaccessible while mapped, so copying is equivalent
+        mem_lock();
+        if (mem_refuses("MapMemory", x[0], x[2])) { mem_unlock(); x[0] = R_INVALID_CURRENT_MEMORY; break; }
         memcpy((void *)x[0], (void *)x[1], x[2]);
         region_add(x[0], x[2], 0xB, 3);
+        memev('M', x[0], x[2], 0, 0);
+        mem_unlock();
         x[0] = R_OK;
         break;
     case 0x05:  // UnmapMemory(dst, src, size): copy back
+        mem_lock();
         memcpy((void *)x[1], (void *)x[0], x[2]);
         region_remove(x[0]);
+        memev('m', x[0], x[2], 0, 0);
+        mem_unlock();
         x[0] = R_OK;
         break;
     case 0x06:  // QueryMemory(out_info, _, addr)
+        mem_lock();
         query_memory(x[2], x[0]);
+        memev('Q', x[2], 0, ((uint64_t *)(uintptr_t)x[0])[0], ((uint64_t *)(uintptr_t)x[0])[1]);
+        mem_unlock();
         x[0] = R_OK;
         x[1] = 0;
         break;
@@ -849,14 +958,18 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         KObject *o = handle_get((uint32_t)x[0]);
         if (!o || o->type != KOBJ_SHMEM) { x[0] = R_INVALID_HANDLE; break; }
         KSharedMem *s = (KSharedMem *)o;
+        mem_lock();
+        if (mem_refuses("MapSharedMemory", x[1], x[2])) { mem_unlock(); x[0] = R_INVALID_CURRENT_MEMORY; break; }
         memset((void *)x[1], 0, x[2]);
         s->guest_addr = x[1];  // HLE services write straight into the guest's mapping
         region_add(x[1], x[2], 6, 3);
+        memev('S', x[1], x[2], 0, 0);
+        mem_unlock();
         if (s->on_map) s->on_map(s);
         x[0] = R_OK;
         break;
     }
-    case 0x14: region_remove(x[1]); x[0] = R_OK; break;  // UnmapSharedMemory
+    case 0x14: mem_lock(); region_remove(x[1]); memev('s', x[1], x[2], 0, 0); mem_unlock(); x[0] = R_OK; break;  // UnmapSharedMemory
     case 0x15: {  // CreateTransferMemory(_, addr, size, perm)
         KTransferMem *t = calloc(1, sizeof *t);
         t->obj.type = KOBJ_TMEM;
@@ -934,7 +1047,12 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 7: case 22: v = heap_size + 0x4000000; break;
         case 8: v = 0; break;
         case 9: v = 0; break;
-        case 11: v = ((uint64_t)arc4random() << 32) | arc4random(); break;
+        case 11: {
+            v = process_entropy((unsigned)x[3]);
+            static int nlog;
+            if (nlog++ < 24) LOG("[kernel] GetInfo RandomEntropy id1=%llu thread %llu\n", (unsigned long long)x[3], t_cur ? (unsigned long long)t_cur->id : 0ull);
+            break;
+        }
         case 12: v = GUEST_LO; break;
         case 13: v = GUEST_HI - GUEST_LO; break;
         case 14: v = STACK_BASE; break;
@@ -950,14 +1068,21 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x2C:  // MapPhysicalMemory(addr, size)
+        mem_lock();
+        if (mem_refuses("MapPhysicalMemory", x[0], x[1])) { mem_unlock(); x[0] = R_INVALID_CURRENT_MEMORY; break; }
         g_nmap_phys++;
         memset((void *)x[0], 0, x[1]);
         region_add(x[0], x[1], 0x7, 3);
+        memev('P', x[0], x[1], 0, 0);
+        mem_unlock();
         x[0] = R_OK;
         break;
     case 0x2D:  // UnmapPhysicalMemory(addr, size)
+        mem_lock();
         g_nunmap_phys++;
         region_remove_range(x[0], x[1], 0x7);
+        memev('p', x[0], x[1], 0, 0);
+        mem_unlock();
         x[0] = R_OK;
         break;
     case 0x34: x[0] = svc_wait_for_address(x[0], (uint32_t)x[1], (int32_t)x[2], (int64_t)x[3]); break;
@@ -1145,6 +1270,21 @@ static void hang_sample_threads(const char *prefix) {
             LOG("%s   thread %llu host rip %llx %s+%#llx x%d\n", prefix, (unsigned long long)s[k].t->id, (unsigned long long)s[k].rip[r],
                 nm ? nm : "?", (unsigned long long)off, s[k].rn[r]);
         }
+        if (tot >= 20) {  // a thread that spins: its registers, and the 17-entry state ring its loop reads (x8 = the ring owner, tail at +0x2578,
+                          // count at +0x2580, entries of 0x68 bytes from +0x2588, each starting with its sampling number)
+            const uint64_t *x = s[k].t->cpu.x;
+            LOG("%s   thread %llu registers:", prefix, (unsigned long long)s[k].t->id);
+            for (int i = 0; i < 31; i++) LOG(" x%d=%llx", i, (unsigned long long)x[i]);
+            LOG("\n");
+            uint64_t base = x[8];
+            if (base >= GUEST_LO && base + 0x2d00 <= GUEST_HI) {
+                const uint64_t *m = (const uint64_t *)(uintptr_t)base;
+                LOG("%s   thread %llu ring at %llx: tail %llx count %llx; sampling numbers:", prefix, (unsigned long long)s[k].t->id,
+                    (unsigned long long)base, (unsigned long long)m[0x2578 / 8], (unsigned long long)m[0x2580 / 8]);
+                for (int e = 0; e < 17; e++) LOG(" %llx", (unsigned long long)*(const uint64_t *)(uintptr_t)(base + 0x2588 + (uint64_t)e * 0x68));
+                LOG("\n");
+            }
+        }
     }
 }
 static bool (*hang_check_fn)(uint64_t limit_ns, char *why, size_t n);
@@ -1180,6 +1320,7 @@ static void *hang_watch(void *arg) {
         if (state) state("[hang]");
         kernel_dump_threads("[hang]");
         hang_sample_threads("[hang]");
+        { extern void breadcrumb_dump(const char *prefix, int last); breadcrumb_dump("[hang]", 60); }
         {  // (is the virtual display still ticking? a game waiting on its vsync looks like a hang from the inside)
             extern volatile uint64_t g_vsync_count, g_vsync_ns;  // runtime/hle/vi.c
             extern bool ui_window_focused(void);

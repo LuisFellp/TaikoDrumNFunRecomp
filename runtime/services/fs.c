@@ -16,6 +16,7 @@
 #include <pthread.h>
 
 #include "../hle.h"
+#include "../breadcrumb.h"
 #include "../rando.h"
 #include "../ipc.h"
 #include "../platform.h"
@@ -1033,6 +1034,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         snprintf(f->path, sizeof f->path, "%s%s", p, dropped ? " (writes dropped)" : scratch ? " (scratch copy)" : "");
+        { const char *shown = strstr(f->path, "romfs"); breadcrumb("open %s", shown ? shown : f->path); }  // (the screens' resources say where the player is)
         if (save) { f->fs = fs; f->slot = scratch ? -1 : slot; f->scratch = scratch; f->dropped = dropped; }
         Service *fsvc = service_new("IFile", file, f);
         fsvc->on_close = file_close;
@@ -1104,6 +1106,7 @@ static Service *open_host_fs(const char *sub) {
         if (!g_live_mounts[i]) { g_live_mounts[i] = fs, fs->live = true; break; }
     pthread_mutex_unlock(&g_mount_lock);
     LOG("[fs] mounted host directory %s\n", fs->root);
+    breadcrumb("mount %s", fs->root);
     Service *svc = service_new("IFileSystem", filesystem, fs);
     svc->on_close = fs_unmount;
     return svc;
