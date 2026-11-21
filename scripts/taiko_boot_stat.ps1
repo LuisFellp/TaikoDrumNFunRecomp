@@ -24,7 +24,7 @@ if ($Tag) { $label += "_$Tag" }
 $names = @('LARECOMP_HIDDEN', 'LARECOMP_AUDIO_GAIN', 'LARECOMP_NO_LAUNCHER', 'LARECOMP_TAIKO_HZ', 'LARECOMP_PIN_BY_CORE') + @($ExtraEnv | ForEach-Object { ($_ -split '=', 2)[0] })
 $saved = @{}
 foreach ($n in $names) { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
-$ok = 0; $bad = @()
+$ok = 0; $bad = @(); $aborted = $false
 try {
     $env:LARECOMP_HIDDEN = '1'; $env:LARECOMP_AUDIO_GAIN = '0'; $env:LARECOMP_NO_LAUNCHER = '1'; $env:LARECOMP_TAIKO_HZ = "$Hz"
     if ($PinByCore) { $env:LARECOMP_PIN_BY_CORE = '1' } else { Remove-Item Env:LARECOMP_PIN_BY_CORE -ErrorAction SilentlyContinue }
@@ -48,6 +48,13 @@ try {
         if (-not $p.HasExited) { Stop-Process $p -Force -ErrorAction SilentlyContinue }
         if (-not $p.WaitForExit(8000)) { & taskkill /F /T /PID $p.Id 2>&1 | Out-Null; $null = $p.WaitForExit(8000) }
         if (-not $p.HasExited) { "WARNING: process $($p.Id) did not exit" }
+        # no display for the GPU (the screen is locked or off): every run would fail the same way, and that is not a hang. Stop, do not count it.
+        if (Select-String -Path $log -Pattern 'vkGetPhysicalDeviceSurfaceCapabilitiesKHR.*failed|vkCreateSwapchainKHR.*failed' -Quiet) {
+            Remove-Item $log, "$log.out" -ErrorAction SilentlyContinue
+            "ABORT at run ${i}: the GPU has no display surface (screen locked or off). Not counted. $ok booted so far."
+            $aborted = $true
+            break
+        }
         $crash = Select-String -Path $log -Pattern '^\*\*\* exception' -Quiet
         $ov = @(Select-String -Path $log -Pattern '^\[regions\] OVERLAP').Count   # (LARECOMP_REGION_CHECK=1: a region added over another)
         if ($ov) { $overlapBoots++; $overlapTotal += $ov }
@@ -60,4 +67,5 @@ try {
     if ($p -and -not $p.HasExited) { & taskkill /F /T /PID $p.Id 2>&1 | Out-Null }   # (stopped in the middle of a run: the game goes with it)
     foreach ($n in $names) { if ($null -eq $saved[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue } else { Set-Item "Env:$n" $saved[$n] } }
 }
+if ($aborted) { "RESULT $label : ABORTED (no display), $ok booted before it; nothing to conclude" ; return }
 "RESULT $label : $ok of $Runs booted; did not boot: " + $(if ($bad) { $bad -join ', ' } else { 'none' }) + $(if ($ExtraEnv -match 'REGION_CHECK') { "; boots with a region overlap: $overlapBoots ($overlapTotal overlaps)" } else { '' })
