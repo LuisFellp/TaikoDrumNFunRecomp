@@ -376,3 +376,9 @@ GAMELIB_SRCS now includes tools/patches_taiko.py (a changed patch gives a new li
 with spaces), setup under Windows PowerShell 5.1 exit 0, the package's exe booted at 120 Hz, the + shortcut closed at once, 120.0 fps, no exception. No game files in the zip.
 Voice check from the game's own audio (AUDOUT_WAV, aligned on the button clicks): 120 Hz matches 60 Hz (correlation 0.991 / 0.983 / 0.987, shifts <= 0.10 s); with
 LARECOMP_TAIKO_WAITS=0 the voice is cut and what follows comes 1.54 s early. Video: scripts/out/taiko_120_voz.mp4.
+
+## FIXED: Online Battle and Local Wireless Session crashed (2026-11-28): runtime/taiko/network.c
+Online Battle: c0000005 under nn::nifm::SetLocalNetworkMode. Answered "no network": the game stays on / returns from the menu. Local Wireless Session: c0000005 in
+nn::ldn::Initialize. A failing Initialize left a black screen for ever, so it is answered as a console with nobody around: making a room shows the game's own "Unknown error",
+finding one "Could not find a room", and leaving goes back to the title. That needs a real state-change event (AttachStateChangeEvent creates it with the SDK's functions;
+without it the game aborted in nn::os::WaitSystemEvent on leaving). No online or local play: there is no server and no radio. Records was tested too: fine.
