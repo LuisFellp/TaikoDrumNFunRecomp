@@ -325,6 +325,25 @@ static bool mem_refuses(const char *what, uint64_t addr, uint64_t size) {  // (c
     return false;
 }
 
+// (diagnostic, runtime/taiko/rate.c taiko_probe_alloc) what the kernel's table says is mapped inside the alias region
+void kernel_alias_usage(uint64_t *used, int *ranges, uint64_t *largest_free) {
+    uint64_t lo = ALIAS_BASE, hi = ALIAS_BASE + ALIAS_SIZE, prev = lo, sum = 0, gap = 0;
+    int n = 0;
+    mem_lock();
+    for (int i = 0; i < nregions; i++) {
+        uint64_t a = regions[i].addr, e = a + regions[i].size;
+        if (e <= lo || a >= hi) continue;
+        if (a < lo) a = lo;
+        if (e > hi) e = hi;
+        if (a > prev && a - prev > gap) gap = a - prev;
+        sum += e - a, n++;
+        if (e > prev) prev = e;
+    }
+    mem_unlock();
+    if (hi - prev > gap) gap = hi - prev;
+    *used = sum, *ranges = n, *largest_free = gap;
+}
+
 static void query_memory(uint64_t addr, uint64_t out) {
     uint64_t prev_end = 0;
     uint64_t info[5] = {0};  // addr, size, type|attr<<32, perm|ipc<<32, device|pad<<32

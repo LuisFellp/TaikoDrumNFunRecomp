@@ -76,3 +76,10 @@ PROBES[0x70001d9870] = _probe('taiko_probe_play(c, 1)')
 PROBES[0x70001db1f0] = _probe('taiko_probe_play(c, 2)')
 PROBES[0x70000d2540] = _probe('taiko_probe_mini(c, 0)')
 PROBES[0x70002525c0] = _probe('taiko_probe_adjust(c, 0)')
+
+
+# The crash of the results screen: the game's 64 KB-block allocator (FUN_70005f87c0) calls nn::os::AllocateAddressRegion and then
+# nn::os::AllocateMemoryPages and IGNORES both results, so a failure leaves a null page that FUN_70005f54f0 / FUN_70005f7850 use. These two probes
+# report a failure (the Result, the size, the address, the alias region's usage): runtime/taiko/rate.c taiko_probe_alloc. Silent when they succeed.
+PROBES[0x70005f88f4] = _probe('taiko_probe_alloc(c, 1)')  # right after bl AllocateAddressRegion (w0 = its Result)
+PROBES[0x70005f8900] = _probe('taiko_probe_alloc(c, 2)')  # right after bl AllocateMemoryPages

@@ -16,6 +16,8 @@
 #include <string.h>
 
 #include "../rt.h"
+#include "../breadcrumb.h"
+void kernel_alias_usage(uint64_t *used, int *ranges, uint64_t *largest_free);  // kernel.c
 #include "../settings.h"
 
 #define TAIKO_STEP_ADDR UINT64_C(0x70007991b0)
@@ -178,4 +180,20 @@ void taiko_probe_adjust(Cpu *c, int unused) {  // f_70002525c0 (player, s0 = ms,
     memcpy(&ms, &c->v[0], 4);
     fprintf(g_log_adj, "%llu,%u,%.4f\n", (unsigned long long)probe_now_ns(), (unsigned)c->x[1], ms);
     log_flush();
+}
+
+// (tools/patches_taiko.py PROBES) The block allocator's two SDK calls, whose results the game ignores: say when one fails. x21 = the size in
+// bytes, [sp+8] = the address AllocateAddressRegion returned (0 if it failed).
+void taiko_probe_alloc(Cpu *c, int call) {
+    uint32_t r = (uint32_t)c->x[0];
+    if (!r) return;
+    uint64_t addr = *(uint64_t *)(uintptr_t)(c->sp + 8), size = c->x[21];
+    uint64_t used = 0, gap = 0;
+    int n = 0;
+    kernel_alias_usage(&used, &n, &gap);
+    LOG("[alloc] %s FAILED: result 0x%x, size 0x%llx, addr 0x%llx; alias region: %llu MB mapped in %d ranges, largest free %llu MB\n",
+        call == 1 ? "nn::os::AllocateAddressRegion" : "nn::os::AllocateMemoryPages", r, (unsigned long long)size, (unsigned long long)addr,
+        (unsigned long long)(used >> 20), n, (unsigned long long)(gap >> 20));
+    breadcrumb("ALLOC FAILED call %d result 0x%x size 0x%llx (alias %llu MB mapped, largest free %llu MB)", call, r, (unsigned long long)size,
+               (unsigned long long)(used >> 20), (unsigned long long)(gap >> 20));
 }
