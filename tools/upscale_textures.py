@@ -9,7 +9,7 @@ original. No code of that project is used here. The textures are the player's ow
 Input files:  <hash>_<w>x<h>.bc7   (level 0's BC7 blocks, as the game uploads them)
 Output files: <hash>_<w>x<h>.up    (width, height as uint32 little endian, then the upscaled image's BC7 blocks)
 The output is 3x where the result stays within --max3 pixels a side (8192), else 2x within 16384 (the GPU's limit); larger ones are skipped.
-Needs: pip install ncnn numpy pillow texture2ddecoder etcpak
+Needs: pip install ncnn numpy pillow scipy texture2ddecoder etcpak
 """
 import argparse
 import glob
@@ -24,6 +24,7 @@ import ncnn
 import numpy as np
 import texture2ddecoder
 from PIL import Image
+from scipy import ndimage
 
 SCALE = 3
 
@@ -115,6 +116,38 @@ def keep_colours(out, src, scale, cell=8, strip=512):
         del full
 
 
+def keep_empty(out, src, scale, strip=1024):
+    """Where the original is fully transparent the result is too: the network draws faint halos there, seen as lines at the edges of sprites."""
+    near = src[:, :, 3] > 0
+    h, w = near.shape
+    for y in range(0, h, strip):
+        big = np.repeat(np.repeat(near[y:y + strip], scale, axis=0), scale, axis=1)
+        alpha = out[y * scale:y * scale + big.shape[0], :w * scale, 3]
+        alpha[~big] = 0
+
+
+def keep_strips(out, src, scale):
+    """Stretched gradient strips are copied exactly (nearest neighbour). The game keeps 1D ramps as pieces a few pixels wide (Taiko's menu shading
+    is 4 x 1080 in an atlas) and stretches them over the screen; smoothing one moved the shading (vertical bands over the background). A piece:
+    a connected area of non-zero alpha at most 8 pixels on one axis and at least 32 on the other."""
+    there = src[:, :, 3] > 0
+    labels, n = ndimage.label(there, structure=np.ones((3, 3), bool))
+    if not n:
+        return 0
+    h, w = there.shape
+    kept = 0
+    for box in ndimage.find_objects(labels):
+        ys, xs = box
+        bh, bw = ys.stop - ys.start, xs.stop - xs.start
+        if min(bh, bw) > 8 or max(bh, bw) < 32:
+            continue
+        y0, y1 = max(0, ys.start - 4), min(h, ys.stop + 4)
+        x0, x1 = max(0, xs.start - 4), min(w, xs.stop + 4)
+        out[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = np.repeat(np.repeat(src[y0:y1, x0:x1], scale, axis=0), scale, axis=1)
+        kept += 1
+    return kept
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('dump')
@@ -160,6 +193,8 @@ def main():
             al[al < 6] = 0
             al[al > 250] = 255
         keep_colours(out, np.ascontiguousarray(px), scale)
+        keep_empty(out, np.ascontiguousarray(px), scale)
+        keep_strips(out, np.ascontiguousarray(px), scale)
         with open(target + '.tmp', 'wb') as f:
             f.write(struct.pack('<II', ow, oh))
             f.write(etcpak.compress_bc7(out.tobytes(), ow, oh))
