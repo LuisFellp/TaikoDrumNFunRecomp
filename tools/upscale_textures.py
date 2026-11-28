@@ -116,6 +116,24 @@ def keep_colours(out, src, scale, cell=8, strip=512):
         del full
 
 
+def keep_faint(out, src, scale, limit=64, strip=1024):
+    """Where the original is only faintly there (alpha under `limit`: soft shadows under glyphs, glows) the result is a plain bicubic resize: the
+    network draws structure into them, seen as thin lines at the edges of sprites. Solid art and its outlines stay the network's."""
+    h, w = src.shape[:2]
+    for y in range(0, h, strip):
+        y0, y1 = max(0, y - 4), min(h, y + strip + 4)
+        part = src[y0:y1]
+        faint = part[:, :, 3] < limit
+        if not (faint & (part[:, :, 3] > 0)).any():
+            continue
+        cubic = np.asarray(Image.fromarray(np.ascontiguousarray(part), 'RGBA').resize((w * scale, (y1 - y0) * scale), Image.BICUBIC))
+        keep = np.repeat(np.repeat(faint, scale, axis=0), scale, axis=1)
+        top, rows = (y - y0) * scale, min(strip, h - y) * scale
+        view = out[y * scale:y * scale + rows, :w * scale]
+        mask = keep[top:top + rows]
+        view[mask] = cubic[top:top + rows][mask]
+
+
 def keep_empty(out, src, scale, strip=1024):
     """Where the original is fully transparent the result is too: the network draws faint halos there, seen as lines at the edges of sprites."""
     near = src[:, :, 3] > 0
@@ -193,6 +211,7 @@ def main():
             al[al < 6] = 0
             al[al > 250] = 255
         keep_colours(out, np.ascontiguousarray(px), scale)
+        keep_faint(out, np.ascontiguousarray(px), scale)
         keep_empty(out, np.ascontiguousarray(px), scale)
         keep_strips(out, np.ascontiguousarray(px), scale)
         with open(target + '.tmp', 'wb') as f:

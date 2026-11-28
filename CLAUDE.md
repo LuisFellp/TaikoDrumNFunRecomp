@@ -354,3 +354,7 @@ Party Game (Coro's Griddle, whole game, results, replay): same stages at the sam
 Title intro: a constant +0.1 to +0.2 s lead (not growing): not a speed-up.
 Differences seen elsewhere came from the test's inputs, which are counted in presented frames and drift by up to +0.55 s over 300 s (loads cost the 120 Hz run frames).
 No crash and no failed allocation in any of these runs. Other Party Games, online modes and the calibration screen were not run.
+
+## Later on 2026-11-28
+Party Games Honeybee and Shrine Battle compared at 60 / 120 Hz too: same phases at the same times (shrine collisions 158.5 / 158.5, 166.5 / 166.0 s), no crash, no failed allocation.
+Texture upscale checked in game at 120 Hz on Don Katsu Fight, Taiko Mode and Shrine Battle; one command: scripts/play_taiko_hd.ps1 (cache fills as you play). Table: docs/TEXTURE_UPSCALE.md.

@@ -10,6 +10,14 @@ How [Waddamburo](https://github.com/LucaSilva-r/Waddamburo-public) (MIT, C#) doe
 - When: textures are upscaled ahead by a batch run, or in the background on a low-priority thread that stops during gameplay; a finished one replaces the texture in place
   (their shaders use normalised UVs), at most about 16 MB a frame. Textures under 256 pixels are skipped. A smaller copy is kept when the display needs less than 3x.
 
+## How to use it
+
+    .\scripts\play_taiko_hd.ps1 -Setup                                  once (Python packages in their own venv, model files)
+    .\scripts\play_taiko_hd.ps1 -Game <folder with exefs and romfs>     play (-Hz 120 for 120 Hz)
+
+The first session shows the original textures and dumps the ones it uses; when the game closes they are upscaled; the next session uses them. The cache grows as new
+songs and modes are visited: `%LOCALAPPDATA%\TaikoRecomp	extures`.
+
 ## This port
 
 - The game's art is BC7, in sprite atlases up to 8192 x 8192, filled by GPU copies from a buffer (`copy_buffer_to_texture`, `runtime/nvn/vulkan/exec.c`), mostly not by CPU uploads.
@@ -33,8 +41,20 @@ How [Waddamburo](https://github.com/LucaSilva-r/Waddamburo-public) (MIT, C#) doe
 - Cost: VRAM 2.6 GB against 0.96 GB, about 5 s more loading up to the menu, a few more short stalls while loading (the files are read on the render thread).
 - Text and outlines are visibly cleaner. At the game's own 1080p there is little to gain.
 
-## Known limits
+## Checked in game (4K, 120 Hz)
 
-- A very faint line can show at the edge of some semi-transparent sprites (seen at 8x zoom of a 4K frame under "Select Mode"), only with the network.
-- Only what a dump has seen is upscaled: other songs and the other modes need a dump of their own.
-- No setting in a menu, no packaging for other players.
+| Flow | Textures replaced | Median fps (p5 / min), upscaled | without | Failed allocations / crashes |
+|---|---|---|---|---|
+| Don Katsu Fight, menus to results | 40 | 120 (114.5 / 94.5) | 120 (113.9 / 107) | none |
+| Taiko Mode, a song and results | 41 | 120 (113 / 99) | 120 (113 / 107.5) | none |
+| Party Game, Shrine Battle | 46 | 120 (115.5 / 98) | 120 (117.4 / 108) | none |
+
+All modes seen so far: 92 textures, 356 MB, about 11 minutes to upscale, 2.3 GB of output; VRAM 2.6 GB against 0.96 GB. Pictures compared side by side: art intact, no bands, the
+faint lines under glyphs gone (faint areas are now a plain bicubic resize). `play_taiko_hd.ps1` tried from an empty cache: 38 dumped and upscaled, 35 replaced in the next session.
+
+## Limits
+
+- Only what a dump has seen is upscaled (a new song or mode shows its original textures until the next session).
+- The files are read on the render thread: a few short stalls while loading (minimum fps above).
+- No switch in the game's menu, and the friends package does not include it.
+- Matters above 1080p; costs about 1.7 GB of VRAM.
