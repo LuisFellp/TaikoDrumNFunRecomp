@@ -6,6 +6,7 @@
 // follows MacNativeGames' MIT hwopus.c.
 #include <opus/opus.h>
 #include <opus/opus_multistream.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -109,6 +110,20 @@ SERVICE("hwopus", hwopus) {
             static int nopen; if (nopen++ % 30 == 0) kernel_log_regions();
             LOG("[hwopus] decoder opened: %d Hz, %d channels (kernel regions %d)\n", IN(int32_t, 0), IN(int32_t, 4), kernel_region_count());
             { extern void breadcrumb(const char *fmt, ...); breadcrumb("sound decoder opened (%d ch)", IN(int32_t, 4)); }
+            // (research, LARECOMP_SOUND_CHAIN=1) who asked: the guest call chain, to find the code behind a sound's timing
+            if (getenv("LARECOMP_SOUND_CHAIN") && kernel_current_cpu()) {
+                Cpu *cpu = kernel_current_cpu();
+                char chain[900];
+                int len = snprintf(chain, sizeof chain, "lr %llx", (unsigned long long)cpu->x[30]);
+                uint64_t fp = cpu->x[29];
+                for (int n = 0; n < 32 && fp >= GUEST_LO && fp + 16 <= GUEST_HI && !(fp & 7) && len < (int)sizeof chain - 24; n++) {
+                    uint64_t ret = ((uint64_t *)(uintptr_t)fp)[1], next = ((uint64_t *)(uintptr_t)fp)[0];
+                    len += snprintf(chain + len, sizeof chain - (size_t)len, " <- %llx", (unsigned long long)ret);
+                    if (next <= fp) break;
+                    fp = next;
+                }
+                LOG("[sound] chain: %s\n", chain);
+            }
         }
         break;
     }

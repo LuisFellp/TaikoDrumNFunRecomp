@@ -329,3 +329,12 @@ PROVEN (runs): at 32 GB the same Don Katsu Fight flow reaches offset 4193 MB, mo
 70005f53c8: the signature of the user's crash. Random because the order in which parallel threads allocate decides the fragmentation (hence 0 crashes with every thread on one CPU).
 FIXED by the 32 GB default (af20450). Nothing else to change. A failure is now reported as "[alloc] ... FAILED" (runtime/taiko/rate.c taiko_probe_alloc).
 Soaks of 4 to 7 results screens on the old layout did not crash (it only just fitted), which is why the shrunk region was needed to reproduce it.
+
+## Update-counted waits at 120 Hz (found and fixed 2026-11-28)
+Method: the same scripted run at 60 and 120 Hz (buttons at the same wall-clock moments: 120 Hz frame numbers x2), event trails compared (scripts/compare_timeline.py), then
+the scene state machine (FUN_70002b63a0: state at +0x24) instrumented (LARECOMP_GATE_LOG=1). The mode scene waits [+0xe0] = 180 / 120 UPDATES after playing the mode's voice
+(FUN_70002a2200), so at 120 Hz the voice was cut and the menu moved on after half the time (measured 2.60 s vs 4.12 s). A scan of main for counters stepped by one per update
+against a constant found the others: a mini-game's 90-update wait (70000d26f0) and 61 / 181 / 301-update ones (700014xxxx, 700016xxxx).
+FIXED (tools/patches_taiko.py MODE_WAIT_STORES, UPDATE_LIMITS; taiko_rate_mul): all multiplied by 2 at 120 Hz; 60 Hz unchanged. LARECOMP_TAIKO_WAITS=0 turns it off.
+Measured after: 60 vs 120 Hz equal within 0.05 s (4.12 / 4.11, 4.93 / 4.90, 5.51 / 5.47 s). The match countdown already dropped 1 per second at both rates.
+NOT covered: waits compared before the increment, float timers, or counters in other shapes; found ones only come from the two scans described.

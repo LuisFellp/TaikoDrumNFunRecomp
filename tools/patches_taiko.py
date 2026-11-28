@@ -83,3 +83,58 @@ PROBES[0x70002525c0] = _probe('taiko_probe_adjust(c, 0)')
 # report a failure (the Result, the size, the address, the alias region's usage): runtime/taiko/rate.c taiko_probe_alloc. Silent when they succeed.
 PROBES[0x70005f88f4] = _probe('taiko_probe_alloc(c, 1)')  # right after bl AllocateAddressRegion (w0 = its Result)
 PROBES[0x70005f8900] = _probe('taiko_probe_alloc(c, 2)')  # right after bl AllocateMemoryPages
+
+# Research (LARECOMP_GATE_LOG=1): the mode scene's start gate (the screen after the controller choice): the movie's script method CanStart, then
+# the readiness of the object at +0xa8. Which of the two holds the start back, at 60 and at 120 Hz (runtime/taiko/rate.c taiko_probe_gate).
+PROBES[0x70001309d0] = _probe('taiko_probe_gate(c, 1)')  # tbz w0: CanStart's result
+PROBES[0x70001309e8] = _probe('taiko_probe_gate(c, 2)')  # tbz w21: the +0xa8 object is ready
+PROBES[0x70002b63d0] = _probe('taiko_probe_gate(c, 0)')  # cmp w8, #8: the scene state machine's state ([x20+0x24]) at each update
+
+
+# Waits the game counts in UPDATES (found 2026-11-28 by comparing the same scripted run at 60 and 120 Hz, then by scanning the game for counters
+# decremented or incremented by one per update and compared with a constant). At 120 Hz they ran in half the time: the mode's voice was cut and
+# menus moved on early. Each is multiplied by taiko_rate_mul (1 at 60 Hz: nothing changes; 2 at 120).
+#
+# 1. The mode-select scene's countdown [x19+0xe0] (FUN_70002a2200: decrements by one per update). Every write of a constant (180, 120, 1) goes
+#    through these stores; 1 means "on the next update" and stays 1.
+STR_W8_X19_E0 = 0xb900e268
+MODE_WAIT_STORES = (0x70002a23c4, 0x70002a29d8, 0x70002a29f8, 0x70002a2a18, 0x70002a2a6c, 0x70002a2a9c, 0x70002a2acc, 0x70002a2aec,
+                    0x70002a2b04, 0x70002a2b34, 0x70002a311c, 0x70002a3184, 0x70002a31cc, 0x70002a31f8, 0x70002a3220, 0x70002a3238,
+                    0x70002a325c)
+
+
+def _mode_wait_store(gen, a):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    assert w == STR_W8_X19_E0, hex(w)
+    return ('{ extern int taiko_rate_mul; uint32_t v_ = (uint32_t)c->x[8]; if (v_ > 1u) v_ *= (uint32_t)taiko_rate_mul; ST32(c->x[19] + 0xe0ull, v_); }'
+            f'  /* {a:#x}: str w8, [x19, #0xe0] - a wait counted in updates, at the configured rate */')
+
+
+for _a in MODE_WAIT_STORES:
+    PATCHES[_a] = _mode_wait_store
+
+
+# 2. Counters incremented once per update and compared with a constant: the limit is scaled. 'ge': the code goes on when count >= N, so
+#    (N - 1) * mul + 1 keeps the same time; 'gt': when count > N, so (N + 1) * mul - 1. Address, N, kind.
+UPDATE_LIMITS = (
+    (0x70000d26f0, 89, 'gt'),   # mini-game: 90 updates (1.5 s)
+    (0x70001404e0, 61, 'ge'),
+    (0x7000161fd8, 181, 'ge'), (0x70001630f0, 181, 'ge'), (0x70001635c8, 181, 'ge'), (0x7000163968, 181, 'ge'), (0x7000163c4c, 181, 'ge'),
+    (0x7000163c6c, 181, 'ge'), (0x7000164018, 181, 'ge'),
+    (0x70001635f4, 301, 'ge'), (0x7000163994, 301, 'ge'),
+    (0x7000163bb0, 61, 'ge'), (0x7000163c10, 61, 'ge'),
+)
+
+
+def _update_limit(n, kind):
+    def f(gen, a):
+        w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+        assert w == 0x7100001F | (n << 10) | (8 << 5), hex(w)  # cmp w8, #n
+        limit = f'({n} - 1) * taiko_rate_mul + 1' if kind == 'ge' else f'({n} + 1) * taiko_rate_mul - 1'
+        return ('{ extern int taiko_rate_mul; ' f'(void)(subs32(c, (uint32_t)c->x[8], (uint64_t)({limit}))); }}'
+                f'  /* {a:#x}: cmp w8, #{n} - a wait counted in updates, at the configured rate */')
+    return f
+
+
+for _a, _n, _k in UPDATE_LIMITS:
+    PATCHES[_a] = _update_limit(_n, _k)

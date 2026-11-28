@@ -25,6 +25,7 @@ void kernel_alias_usage(uint64_t *used, int *ranges, uint64_t *largest_free);  /
 
 // What tools/patches_taiko.py's Lumen patch multiplies each movie's per-update frame advance by: 1 at 60 Hz, 0.5 at 120.
 float taiko_lumen_scale = 1.0f;
+int taiko_rate_mul = 1;  // updates per 60 Hz update (1 or 2): the game's waits counted in updates are multiplied by it (patches_taiko.py)
 float taiko_mini_scale = 1.0f;  // the mini-game clock's step per update, as a fraction of its 60 Hz value (patches_taiko.py)
 
 int taiko_update_hz(void) {
@@ -55,6 +56,8 @@ void taiko_rate_boot(void) {
     LOG("[taiko] play clock step %.10f ms (was 16.666754645)\n", v);
     taiko_lumen_scale = 0.5f;
     taiko_mini_scale = 0.5f;
+    const char *w = getenv("LARECOMP_TAIKO_WAITS");  // research only: 0 = the update-counted waits unpatched (they then run 2x fast at 120 Hz)
+    taiko_rate_mul = w && !atoi(w) ? 1 : 2;
     const char *ms = getenv("LARECOMP_TAIKO_MINI_SCALE");  // research only: 1 = the mini-game clock unpatched (it then runs 2x at 120 Hz)
     if (ms && *ms) {
         taiko_mini_scale = (float)atof(ms);
@@ -196,4 +199,41 @@ void taiko_probe_alloc(Cpu *c, int call) {
         (unsigned long long)(used >> 20), n, (unsigned long long)(gap >> 20));
     breadcrumb("ALLOC FAILED call %d result 0x%x size 0x%llx (alias %llu MB mapped, largest free %llu MB)", call, r, (unsigned long long)size,
                (unsigned long long)(used >> 20), (unsigned long long)(gap >> 20));
+}
+
+// (tools/patches_taiko.py PROBES, research) the mode scene's start gate: logs each change of each condition, and how many times it was asked.
+int taiko_gate_mode(void) { return (int)*(volatile uint32_t *)(uintptr_t)(MAIN_BASE + 0x1759c98); }
+void taiko_probe_gate(Cpu *c, int which) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_GATE_LOG") && atoi(getenv("LARECOMP_GATE_LOG")) != 0;
+    if (!on) return;
+    if (which == 0) {  // the state machine: one line per change, per object
+        static struct { uint64_t obj; int state; unsigned updates; } m[16];
+        int state = (int)(uint32_t)c->x[8];
+        for (int i = 0; i < 16; i++) {
+            if (m[i].obj && m[i].obj != c->x[20]) continue;
+            if (!m[i].obj) { m[i].obj = c->x[20]; m[i].state = -1; }
+            m[i].updates++;
+            if (m[i].state != state) {
+                extern int taiko_gate_mode(void);
+                breadcrumb("scene %llx state %d -> %d after %u updates (mode %d)", (unsigned long long)c->x[20], m[i].state, state, m[i].updates, taiko_gate_mode());
+                {
+                    uint64_t vt = *(uint64_t *)(uintptr_t)c->x[20];
+                    breadcrumb("scene %llx vtable %llx slot48 %llx slot30 %llx", (unsigned long long)c->x[20], (unsigned long long)vt,
+                               (unsigned long long)*(uint64_t *)(uintptr_t)(vt + 0x48), (unsigned long long)*(uint64_t *)(uintptr_t)(vt + 0x30));
+                }
+                m[i].state = state, m[i].updates = 0;
+            }
+            return;
+        }
+        return;
+    }
+    static int last[3] = {-1, -1, -1};
+    static unsigned asked[3];
+    int v = (int)(which == 1 ? c->x[0] : c->x[21]) & 1;
+    asked[which]++;
+    if (v != last[which]) {
+        breadcrumb("gate %s = %d (asked %u times so far)", which == 1 ? "CanStart" : "ready+a8", v, asked[which]);
+        last[which] = v;
+    }
 }
