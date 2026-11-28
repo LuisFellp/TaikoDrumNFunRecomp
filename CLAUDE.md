@@ -370,3 +370,9 @@ value is measured in updates times 16.67 ms (0x7000107d44): doubled. LARECOMP_TA
 Later: the same family also froze "Start RumCal" (calibration, L on Manual Calibration): nn::hid::ShowControllerSupport. runtime/taiko/applets.c now also answers it and
 nn::account::ShowUserSelector (swkbd was already handled). RumCal itself needs two Joy-Cons with HD rumble, which the runtime does not emulate: the screen whose beat counter the
 opt-in calibration patch changes cannot be reached here, so that patch is UNTESTED (off, it computes exactly what the original instructions did). Manual calibration sliders work.
+
+## Package rebuilt and tested (2026-11-28): build/dist/TaikoRecomp-20261128.zip
+GAMELIB_SRCS now includes tools/patches_taiko.py (a changed patch gives a new library id, so setup rebuilds instead of keeping an older lasgame.dll). Tested: clean extract (path
+with spaces), setup under Windows PowerShell 5.1 exit 0, the package's exe booted at 120 Hz, the + shortcut closed at once, 120.0 fps, no exception. No game files in the zip.
+Voice check from the game's own audio (AUDOUT_WAV, aligned on the button clicks): 120 Hz matches 60 Hz (correlation 0.991 / 0.983 / 0.987, shifts <= 0.10 s); with
+LARECOMP_TAIKO_WAITS=0 the voice is cut and what follows comes 1.54 s early. Video: scripts/out/taiko_120_voz.mp4.
