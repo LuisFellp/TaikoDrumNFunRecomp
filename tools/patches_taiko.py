@@ -138,3 +138,57 @@ def _update_limit(n, kind):
 
 for _a, _n, _k in UPDATE_LIMITS:
     PATCHES[_a] = _update_limit(_n, _k)
+PROBES[0x70001da204] = _probe('taiko_probe_gate(c, 3)')  # play scene: the end-of-song flags (x8 = [x19+0x70]: +0x560, +0x568, +0x569)
+
+# 3. The same kind, found with a wider scan (the compare comes well after the increment). Address, N, kind, register of the cmp. kind 'ge' as
+#    above; 'gt' also covers a compare of the value BEFORE the increment that goes on at pre >= N. The +0x4c counter (70001df32c) is left
+#    out on purpose: it only counts when a button is detected, so it counts presses, not time.
+MORE_UPDATE_LIMITS = (
+    (0x70001db840, 89, 'gt', 9),    # the play scene's end: 90 updates from the song's end to the results (1.5 s)
+    (0x700003b41c, 599, 'gt', 8),   # 600-update time limit
+    (0x7000062ee0, 59, 'gt', 9),    # pre-increment value
+    (0x7000062f00, 300, 'ge', 8),
+    (0x700008e80c, 60, 'gt', 8),    # pre-increment value
+    (0x700008e874, 60, 'gt', 8),    # pre-increment value
+    (0x700003ee04, 600, 'ge', 4),
+    (0x700003ee40, 60, 'ge', 8),
+)
+
+
+def _limit_reg(n, kind, reg):
+    def f(gen, a):
+        w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+        assert w == 0x7100001F | (n << 10) | (reg << 5), hex(w)  # cmp w<reg>, #n
+        limit = f'({n} - 1) * taiko_rate_mul + 1' if kind == 'ge' else f'({n} + 1) * taiko_rate_mul - 1'
+        return ('{ extern int taiko_rate_mul; ' f'(void)(subs32(c, (uint32_t)c->x[{reg}], (uint64_t)({limit}))); }}'
+                f'  /* {a:#x}: cmp w{reg}, #{n} - a wait counted in updates, at the configured rate */')
+    return f
+
+
+for _a, _n, _k, _r in MORE_UPDATE_LIMITS:
+    PATCHES[_a] = _limit_reg(_n, _k, _r)
+
+
+# Their presets (a value written so that the wait is already over, or nearly): scaled the same way.
+def _preset(word, base_reg, offset, value_reg=8):
+    def f(gen, a):
+        w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+        assert w == word, hex(w)
+        return (f'{{ extern int taiko_rate_mul; ST32(c->x[{base_reg}] + {offset:#x}ull, (uint32_t)c->x[{value_reg}] * (uint32_t)taiko_rate_mul); }}'
+                f'  /* {a:#x}: preset of a wait counted in updates, at the configured rate */')
+    return f
+
+
+for _a in (0x70001d92a0, 0x70001db8f4, 0x70001db944):  # str w8, [x19, #0x5c4] (90: the play scene's end wait skipped)
+    PATCHES[_a] = _preset(0xb905c668, 19, 0x5c4)
+PATCHES[0x700003b3fc] = _preset(0xb9007d28, 9, 0x7c)  # str w8, [x9, #0x7c] (w2 + 599)
+PROBES[0x70001db83c] = _probe('taiko_probe_gate(c, 4)')  # play scene end: [x19+0x70]+0x564 and the counter [x19+0x5c4]
+PROBES[0x700003c200] = _probe('taiko_probe_gate(c, 5)')  # a play-end condition is set (+0x53a): who set it (lr)
+PROBES[0x700003c1e0] = _probe('taiko_probe_gate(c, 6)')  # a per-player step: who, which player (w1), when
+
+# 4. The format that compares the value BEFORE the increment (ldr; add wB, wA, #1; cmp wA, #N; str; b.lt): goes on when pre >= N ('gt' formula).
+#    The two 239s are the Don Katsu Fight's end: 4.00 s at 60 Hz from "TIME UP" to the results (2.66 s unpatched at 120 Hz). +0x4c (70001df2bc)
+#    is left out: it may count button presses, not time.
+for _a, _n in ((0x70000629ac, 29), (0x7000075b8c, 239), (0x7000097a08, 239), (0x700008ec9c, 60), (0x700009c1bc, 180), (0x700014dddc, 60),
+               (0x70002a2948, 29), (0x70002a2cf8, 29)):
+    PATCHES[_a] = _limit_reg(_n, 'gt', 8)

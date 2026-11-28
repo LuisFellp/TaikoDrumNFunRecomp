@@ -208,9 +208,9 @@ void taiko_probe_gate(Cpu *c, int which) {
     if (on < 0) on = getenv("LARECOMP_GATE_LOG") && atoi(getenv("LARECOMP_GATE_LOG")) != 0;
     if (!on) return;
     if (which == 0) {  // the state machine: one line per change, per object
-        static struct { uint64_t obj; int state; unsigned updates; } m[16];
+        static struct { uint64_t obj; int state; unsigned updates; } m[512];
         int state = (int)(uint32_t)c->x[8];
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < 512; i++) {
             if (m[i].obj && m[i].obj != c->x[20]) continue;
             if (!m[i].obj) { m[i].obj = c->x[20]; m[i].state = -1; }
             m[i].updates++;
@@ -226,6 +226,28 @@ void taiko_probe_gate(Cpu *c, int which) {
             }
             return;
         }
+        return;
+    }
+    if (which == 3) {  // play scene end flags
+        static int prev = -1;
+        const uint8_t *o = (const uint8_t *)(uintptr_t)c->x[8];
+        int f = o[0x560] | o[0x568] << 1 | o[0x569] << 2;
+        if (f != prev) { breadcrumb("play end flags 560=%d 568=%d 569=%d", o[0x560], o[0x568], o[0x569]); prev = f; }
+        return;
+    }
+    if (which == 4) {
+        static int prev564 = -1;
+        static uint32_t prevc;
+        int st = *(const int *)(uintptr_t)(c->x[8] + 0x564);
+        uint32_t cnt = *(const uint32_t *)(uintptr_t)(c->x[19] + 0x5c4);
+        if (st != prev564 || cnt < prevc) { breadcrumb("play end state 564=%d counter=%u (was %u)", st, cnt, prevc); prev564 = st; }
+        prevc = cnt;
+        return;
+    }
+    if (which == 5 || which == 6) {
+        static uint64_t seen[2];
+        uint64_t lr = c->x[30];
+        if (lr != seen[which - 5]) { breadcrumb("play end %s from lr %llx w1=%u", which == 5 ? "set53a" : "step", (unsigned long long)lr, (uint32_t)c->x[1]); seen[which - 5] = lr; }
         return;
     }
     static int last[3] = {-1, -1, -1};

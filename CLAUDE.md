@@ -338,3 +338,6 @@ against a constant found the others: a mini-game's 90-update wait (70000d26f0) a
 FIXED (tools/patches_taiko.py MODE_WAIT_STORES, UPDATE_LIMITS; taiko_rate_mul): all multiplied by 2 at 120 Hz; 60 Hz unchanged. LARECOMP_TAIKO_WAITS=0 turns it off.
 Measured after: 60 vs 120 Hz equal within 0.05 s (4.12 / 4.11, 4.93 / 4.90, 5.51 / 5.47 s). The match countdown already dropped 1 per second at both rates.
 NOT covered: waits compared before the increment, float timers, or counters in other shapes; found ones only come from the two scans described.
+Later the same night: the song's end waited 240 updates (cmp w8,#0xef at 7000075b8c / 7000097a08: TIME UP -> results 4.01 s at 60, 2.66 s at 120): now 4.01 s at both.
+Also patched: the 90-update end counter [+0x5c4] with its presets, the 600-update limit and its preset, and the other counters of the three shapes found (count up compared
+at once, compared later, or compared before the increment): 53 patches in all. Left out: +0x4c (70001df2bc / 70001df32c): it may count button presses.
