@@ -16,7 +16,7 @@ How [Waddamburo](https://github.com/LucaSilva-r/Waddamburo-public) (MIT, C#) doe
     .\scripts\play_taiko_hd.ps1 -Game <folder with exefs and romfs>     play (-Hz 120 for 120 Hz)
 
 The first session shows the original textures and dumps the ones it uses; when the game closes they are upscaled; the next session uses them. The cache grows as new
-songs and modes are visited: `%LOCALAPPDATA%\TaikoRecomp	extures`.
+songs and modes are visited: `%LOCALAPPDATA%\TaikoRecomp\textures`.
 
 ## This port
 
