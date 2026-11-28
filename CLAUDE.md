@@ -367,3 +367,6 @@ nn::err::ShowError overloads. After: 3 of 3 with no hang, the menu goes on.
 ## Calibration screen at 120 Hz (2026-11-28): patch written, OFF by default, needs the user's OK
 Read from the code: its beat phase [0x7001358458] is (phase + 1) % 30 per UPDATE (0x7000107e48..e78), so at 120 Hz the metronome beats 4 times a second instead of 2, and the saved
 value is measured in updates times 16.67 ms (0x7000107d44): doubled. LARECOMP_TAIKO_CALIB=1 doubles the period and windows and halves the ms (tools/patches_taiko.py _calib).
+Later: the same family also froze "Start RumCal" (calibration, L on Manual Calibration): nn::hid::ShowControllerSupport. runtime/taiko/applets.c now also answers it and
+nn::account::ShowUserSelector (swkbd was already handled). RumCal itself needs two Joy-Cons with HD rumble, which the runtime does not emulate: the screen whose beat counter the
+opt-in calibration patch changes cannot be reached here, so that patch is UNTESTED (off, it computes exactly what the original instructions did). Manual calibration sliders work.
