@@ -347,3 +347,10 @@ unlock popup, song select); 120 Hz median 120.0 fps (p5 117.5), 60 Hz 60.0 (59.5
 ## Texture upscale (2026-11-28): docs/TEXTURE_UPSCALE.md
 Works up to the mode menu (LARECOMP_TEX_DUMP, tools/upscale_textures.py, LARECOMP_TEX_UPSCALE); off unless those are set. Known artefacts listed in the doc. venv for it:
 C:\Users\luis1\taikorecomp\venv-upscale; model: C:\Users\luis1\taikorecomp\upscale-model; this PC's dump and output: C:\Users\luis1\taikorecomp\texdump, texup (never commit).
+
+## Taiko Mode, Party Game and the title intro compared 60 vs 120 Hz (2026-11-28): no speed-up found
+Taiko Mode (a whole song and its results): same note lane at the same wall times; results sounds without input 2.08/2.07, 2.98/2.97, 4.60/4.59 s.
+Party Game (Coro's Griddle, whole game, results, replay): same stages at the same times; the game's own sound events -0.03 s apart through the whole game (no growth).
+Title intro: a constant +0.1 to +0.2 s lead (not growing): not a speed-up.
+Differences seen elsewhere came from the test's inputs, which are counted in presented frames and drift by up to +0.55 s over 300 s (loads cost the 120 Hz run frames).
+No crash and no failed allocation in any of these runs. Other Party Games, online modes and the calibration screen were not run.
