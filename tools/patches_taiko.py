@@ -192,3 +192,25 @@ PROBES[0x700003c1e0] = _probe('taiko_probe_gate(c, 6)')  # a per-player step: wh
 for _a, _n in ((0x70000629ac, 29), (0x7000075b8c, 239), (0x7000097a08, 239), (0x700008ec9c, 60), (0x700009c1bc, 180), (0x700014dddc, 60),
                (0x70002a2948, 29), (0x70002a2cf8, 29)):
     PATCHES[_a] = _limit_reg(_n, 'gt', 8)
+
+
+# The calibration screen (OFF by default: LARECOMP_TAIKO_CALIB=1; the user had left it out of the approved patches). Read from the code: a phase
+# counter [0x7001358458] is (phase + 1) % 30 every UPDATE and the beat sounds when it wraps, so at 120 Hz the metronome beats twice as fast
+# (4 a second); a hit is measured in updates around the beat (-10..20) and the average is multiplied by 16.6667 ms (0x7000107d44), so the saved
+# value would be doubled too. With it on at 120 Hz: the period and the windows are doubled (taiko_calib_mul) and the ms per update halved.
+def _calib(word, code):
+    def f(gen, a):
+        w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+        assert w == word, hex(w)
+        return '{ extern int taiko_calib_mul; ' + code + f' }}  /* {a:#x}: calibration at the configured update rate (opt-in) */'
+    return f
+
+
+PATCHES[0x7000107e74] = _calib(0x1b0ba549, 'c->x[9] = (uint32_t)((int32_t)(uint32_t)c->x[9] % (30 * taiko_calib_mul));')  # msub: phase % 30
+PATCHES[0x7000107ca0] = _calib(0x5100792a, 'c->x[10] = (uint32_t)((uint32_t)c->x[9] - (uint32_t)(30 * taiko_calib_mul));')  # sub w10, w9, #30
+PATCHES[0x7000107ca4] = _calib(0x7100513f, '(void)(subs32(c, (uint32_t)c->x[9], (uint64_t)(21 * taiko_calib_mul - 1)));')  # cmp w9, #20
+PATCHES[0x7000107cb0] = _calib(0x11002928, 'c->x[8] = (uint32_t)((uint32_t)c->x[9] + (uint32_t)(10 * taiko_calib_mul));')  # add w8, w9, #10
+PATCHES[0x7000107cb4] = _calib(0x7100791f, '(void)(subs32(c, (uint32_t)c->x[8], (uint64_t)(30 * taiko_calib_mul)));')  # cmp w8, #30
+PATCHES[0x7000107d44] = _calib(LDR_S1_X8_B34, 'uint64_t ea = c->x[8] + 0xb34ull; c->v[1] = LD32(ea); if (taiko_calib_mul != 1) { float f_; '
+                                              'memcpy(&f_, &c->v[1], 4); f_ /= (float)taiko_calib_mul; __uint128_t r_ = 0; memcpy(&r_, &f_, 4); c->v[1] = r_; }')
+PROBES[0x7000107e80] = _probe('taiko_probe_calib(c, 0)')  # the phase wrapped: the metronome beats (LARECOMP_GATE_LOG=1 logs when)

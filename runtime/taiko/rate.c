@@ -26,6 +26,7 @@ void kernel_alias_usage(uint64_t *used, int *ranges, uint64_t *largest_free);  /
 // What tools/patches_taiko.py's Lumen patch multiplies each movie's per-update frame advance by: 1 at 60 Hz, 0.5 at 120.
 float taiko_lumen_scale = 1.0f;
 int taiko_rate_mul = 1;  // updates per 60 Hz update (1 or 2): the game's waits counted in updates are multiplied by it (patches_taiko.py)
+int taiko_calib_mul = 1;  // the calibration screen's updates per 60 Hz update; 2 only at 120 Hz with LARECOMP_TAIKO_CALIB=1 (patches_taiko.py)
 float taiko_mini_scale = 1.0f;  // the mini-game clock's step per update, as a fraction of its 60 Hz value (patches_taiko.py)
 
 int taiko_update_hz(void) {
@@ -58,6 +59,9 @@ void taiko_rate_boot(void) {
     taiko_mini_scale = 0.5f;
     const char *w = getenv("LARECOMP_TAIKO_WAITS");  // research only: 0 = the update-counted waits unpatched (they then run 2x fast at 120 Hz)
     taiko_rate_mul = w && !atoi(w) ? 1 : 2;
+    const char *cal = getenv("LARECOMP_TAIKO_CALIB");  // opt-in, not approved as a default yet
+    taiko_calib_mul = cal && atoi(cal) ? 2 : 1;
+    if (taiko_calib_mul == 2) LOG("[taiko] calibration screen at the 120 Hz rate (LARECOMP_TAIKO_CALIB)\n");
     const char *ms = getenv("LARECOMP_TAIKO_MINI_SCALE");  // research only: 1 = the mini-game clock unpatched (it then runs 2x at 120 Hz)
     if (ms && *ms) {
         taiko_mini_scale = (float)atof(ms);
@@ -258,4 +262,12 @@ void taiko_probe_gate(Cpu *c, int which) {
         breadcrumb("gate %s = %d (asked %u times so far)", which == 1 ? "CanStart" : "ready+a8", v, asked[which]);
         last[which] = v;
     }
+}
+
+// (tools/patches_taiko.py PROBES) the calibration metronome's beat: when, for the 60 / 120 Hz comparison
+void taiko_probe_calib(Cpu *c, int unused) {
+    (void)c, (void)unused;
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_GATE_LOG") && atoi(getenv("LARECOMP_GATE_LOG")) != 0;
+    if (on) breadcrumb("calibration beat");
 }

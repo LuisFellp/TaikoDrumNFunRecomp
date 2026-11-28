@@ -358,3 +358,12 @@ No crash and no failed allocation in any of these runs. Other Party Games, onlin
 ## Later on 2026-11-28
 Party Games Honeybee and Shrine Battle compared at 60 / 120 Hz too: same phases at the same times (shrine collisions 158.5 / 158.5, 166.5 / 166.0 s), no crash, no failed allocation.
 Texture upscale checked in game at 120 Hz on Don Katsu Fight, Taiko Mode and Shrine Battle; one command: scripts/play_taiko_hd.ps1 (cache fills as you play). Table: docs/TEXTURE_UPSCALE.md.
+
+## FIXED: + or - on the mode select froze the game (2026-11-28)
+The "title hang" seen once was this: L+R enters the menu, then + / - is the shortcut "Go to Nintendo eShop" (also the last menu entry). The game calls nn::ec::ShowShopAddOnContentList
+(from 0x70002a2d18), which opens a system applet the runtime does not have, and waited for ever: 5 of 5 tries. runtime/taiko/applets.c returns at once for it and for the three
+nn::err::ShowError overloads. After: 3 of 3 with no hang, the menu goes on.
+
+## Calibration screen at 120 Hz (2026-11-28): patch written, OFF by default, needs the user's OK
+Read from the code: its beat phase [0x7001358458] is (phase + 1) % 30 per UPDATE (0x7000107e48..e78), so at 120 Hz the metronome beats 4 times a second instead of 2, and the saved
+value is measured in updates times 16.67 ms (0x7000107d44): doubled. LARECOMP_TAIKO_CALIB=1 doubles the period and windows and halves the ms (tools/patches_taiko.py _calib).
