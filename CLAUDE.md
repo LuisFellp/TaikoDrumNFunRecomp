@@ -382,3 +382,9 @@ Online Battle: c0000005 under nn::nifm::SetLocalNetworkMode. Answered "no networ
 nn::ldn::Initialize. A failing Initialize left a black screen for ever, so it is answered as a console with nobody around: making a room shows the game's own "Unknown error",
 finding one "Could not find a room", and leaving goes back to the title. That needs a real state-change event (AttachStateChangeEvent creates it with the SDK's functions;
 without it the game aborted in nn::os::WaitSystemEvent on leaving). No online or local play: there is no server and no radio. Records was tested too: fine.
+
+## Three more Party Games compared 60 vs 120 Hz (2026-11-28): no speed-up
+Daruma Knockdown, Mochi Pounding, Cake Tower (whole game, CPU players, scripted A presses): same phases at the same wall times, no crash, no hang, no failed allocation.
+Mochi and Cake: no event differs by more than 0.5 s. Daruma: the game's sound events stay within 0.55 s and the lag moves by 0.2 s over 40 s (the other way from a
+speed-up at the start; not attributed: CPU play is random and scripted input is counted in frames). Pictures: scripts/out/pair_{daruma,mochi,cake}.png.
+Locked or not run: the "????????" games and the lower entries of the list (Nagisa Beach Ball and after).
