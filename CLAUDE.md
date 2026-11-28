@@ -320,3 +320,12 @@ their open log files (a log's creation time = the process's start time). scripts
 - Pending, not done on purpose: tools/patches_taiko.py in GAMELIB_SRCS (Makefile): it changes GAMELIB_ID, so the built lasgame.dll counts as old and needs a full rebuild first.
 - Package rebuilt 2026-11-21 16:42 (build/dist/TaikoRecomp-20261121.zip, 63 MB; generator, patches_taiko.py, hle_symbols.txt identical to the repository; no game code). Needs PATH with
   C:\msys64\ucrt64\bin for make_taiko_dist.ps1 (the launchers are compiled with clang).
+
+## SOLVED: the results-screen crash is running out of alias-region address space (2026-11-28)
+PROVEN (code): the game's block allocator FUN_70005f87c0 calls nn::os::AllocateAddressRegion and nn::os::AllocateMemoryPages and ignores both Results; on failure the page is
+null and FUN_70005f54f0 (a slab pool growing) or FUN_70005f7850 uses it. SDK: VammManager::AllocateAddressRegion fails (0x1803) when no gap in the alias region fits.
+PROVEN (runs): at 32 GB the same Don Katsu Fight flow reaches offset 4193 MB, more than the old 4096; at 4 GB it reaches 4089 of 4096. With the region shrunk to 3800 MB
+(LARECOMP_ALIAS_GB=0 LARECOMP_ALIAS_MB=3800) AllocateAddressRegion fails (size 0x2c00000, 0x1803) and the game dies with c0000005 accessing 0x28 in f_70005f54f0, called from
+70005f53c8: the signature of the user's crash. Random because the order in which parallel threads allocate decides the fragmentation (hence 0 crashes with every thread on one CPU).
+FIXED by the 32 GB default (af20450). Nothing else to change. A failure is now reported as "[alloc] ... FAILED" (runtime/taiko/rate.c taiko_probe_alloc).
+Soaks of 4 to 7 results screens on the old layout did not crash (it only just fitted), which is why the shrunk region was needed to reproduce it.

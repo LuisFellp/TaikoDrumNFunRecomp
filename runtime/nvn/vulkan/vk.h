@@ -112,6 +112,7 @@ typedef struct TexBackend {
     VkFormat format;
     VkImageViewType base_type;
     uint32_t width, height, depth, layers, levels, samples;
+    uint32_t up_w, up_h;  // (textures.c, LARECOMP_TEX_UPSCALE) the image holds an upscaled copy of this size; 0: the original
     VkImageAspectFlags aspect;
     bool gpu_owned, uploaded, dynamic;
     uint64_t data_hash, sample_hash, checked_frame, full_frame;

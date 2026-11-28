@@ -4,8 +4,10 @@
 #include <float.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../rqueue.h"
 #include "../interp.h"
@@ -372,6 +374,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     }
     uint32_t samples = t->samples > 1 ? t->samples : 1;
     if (samples > 1) levels = 1;
+    if (b->up_w) { tw = b->up_w; th = b->up_h; levels = 1; }  // (an upscaled copy: one level, UVs are normalised)
     VkFormat vf = mf.vf;
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     b->astc_bw = b->astc_bh = 0;
@@ -610,6 +613,67 @@ static void upload_pending(TexBackend *b) {
                 rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
 }
 
+// LARECOMP_TEX_DUMP=<folder> (tools for the texture upscaler): the decoded level 0 of every static texture of 256 pixels or more, once, as
+// <content hash>_<w>x<h>.rgba (raw RGBA8). Off unless set; the files are the player's own game art and stay on this machine.
+static void tex_dump(const TexBackend *b, uint64_t hash, const void *rgba, uint32_t w, uint32_t h) {
+    static const char *dir;
+    static int init;
+    if (!init) { dir = getenv("LARECOMP_TEX_DUMP"); init = 1; }
+    if (!dir || !*dir || b->dynamic || b->gpu_owned || b->depth > 1 || (uint64_t)w * h < 256) return;
+    char path[700];
+    snprintf(path, sizeof path, "%s/%016llx_%ux%u.rgba", dir, (unsigned long long)hash, w, h);
+    if (access(path, F_OK) == 0) return;
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(rgba, 4, (size_t)w * h, f);
+    fclose(f);
+}
+
+// LARECOMP_TEX_UPSCALE=<folder>: upscaled copies made offline by tools/upscale_textures.py from a dump (LARECOMP_TEX_DUMP), named by the content
+// hash and size of the original: <hash>_<w>x<h>.up = width, height (uint32), RGBA8. The method follows Waddamburo's (realesr-animevideov3 x3, a
+// cache keyed by pixel hash, replaced in place because the shaders sample with normalised UVs). Only static 2D textures: never a render target, a
+// dynamic texture (video, text) or an array. false: no copy for these pixels, upload the original.
+static bool upload_upscaled(NvnTexture *t, TexBackend *b, uint64_t hash) {
+    static const char *dir;
+    static int init;
+    if (!init) { dir = getenv("LARECOMP_TEX_UPSCALE"); init = 1; if (dir && !*dir) dir = NULL; }
+    if (!dir) return false;
+    bool eligible = !b->dynamic && !b->gpu_owned && !b->scalable && b->samples == 1 && b->depth == 1 && b->layers == 1 &&
+                    b->base_type == VK_IMAGE_VIEW_TYPE_2D && b->aspect == VK_IMAGE_ASPECT_COLOR_BIT &&
+                    (b->format == VK_FORMAT_R8G8B8A8_UNORM || b->format == VK_FORMAT_R8G8B8A8_SRGB) && (uint64_t)t->width * t->height >= 256;
+    FILE *f = NULL;
+    uint32_t size[2] = {0, 0};
+    if (eligible) {
+        char path[700];
+        snprintf(path, sizeof path, "%s/%016llx_%ux%u.up", dir, (unsigned long long)hash, t->width, t->height);
+        f = fopen(path, "rb");
+        if (f && (fread(size, 4, 2, f) != 2 || size[0] <= t->width || size[1] <= t->height || size[0] > 8192 || size[1] > 8192)) { fclose(f); f = NULL; }
+    }
+    if (!f) {
+        if (b->up_w) { b->up_w = b->up_h = 0; destroy_image(b); create_image(t, b); }  // (new contents without a copy: the original size again)
+        return false;
+    }
+    uint64_t bytes = (uint64_t)size[0] * size[1] * 4;
+    VkSpan s = vk_transient(bytes, 16);
+    bool ok = fread(s.ptr, 1, bytes, f) == bytes;
+    fclose(f);
+    if (!ok) return false;
+    if (b->up_w != size[0] || b->up_h != size[1]) {
+        b->up_w = size[0]; b->up_h = size[1];
+        destroy_image(b);
+        create_image(t, b);
+    }
+    VkBufferImageCopy rg = {.bufferOffset = s.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {size[0], size[1], 1}};
+    VkCommandBuffer cb = vk_upload_cmd();
+    vk_dl_note_upload((void *)b->image, size[0], size[1], 0);
+    rec_CmdCopyBufferToImage(cb, s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rg);
+    static int n;
+    static uint64_t total;
+    n++, total += bytes;
+    if (n <= 3 || n % 100 == 0) LOG("[upscale] %d textures replaced (%llu MB so far), last %ux%u -> %ux%u\n", n, (unsigned long long)(total >> 20), t->width, t->height, size[0], size[1]);
+    return true;
+}
+
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
 static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!t->addr || t->target == 10) return;
@@ -677,6 +741,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     b->uploaded = true;
     if (b->format != mf.vf && !b->astc_bw) return;  // unsupported format: nothing sensible to copy
     slow_note_upload(total);
+    if (b->tp <= 0 && upload_upscaled(t, b, h)) return;  // (button prompts patched at run time keep the original)
     VkCommandBuffer cb = vk_upload_cmd();
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
     if (layers > b->layers && b->depth == 1) layers = b->layers;
@@ -695,6 +760,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
                 VkSpan s = vk_transient((uint64_t)l.w * l.h * 4, 16);
                 astc_decode_ldr(blocks, l.w, l.h, b->astc_bw, b->astc_bh, b->astc_srgb, s.ptr);
                 free(blocks);
+                if (lv == 0 && layer == 0) tex_dump(b, h, s.ptr, l.w, l.h);
                 VkBufferImageCopy rg = {.bufferOffset = s.off, .bufferRowLength = l.w, .bufferImageHeight = l.h,
                                         .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, layer, 1},
                                         .imageExtent = {l.w < level_w(b, lv) ? l.w : level_w(b, lv), l.h < level_h(b, lv) ? l.h : level_h(b, lv), 1}};
