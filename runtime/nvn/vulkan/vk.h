@@ -115,6 +115,7 @@ typedef struct TexBackend {
     uint32_t up_w, up_h;  // (textures.c, LARECOMP_TEX_UPSCALE) the image holds an upscaled copy of this size; 0: the original
     VkImageAspectFlags aspect;
     bool gpu_owned, uploaded, dynamic;
+    bool was_zero;  // (textures.c) the last upload of this block-compressed texture was all zeros: its data had not arrived yet
     uint64_t data_hash, sample_hash, checked_frame, full_frame;
     uint32_t wgen;  // page write tracking generation at the last upload check (textures.c)
     bool scalable, presented;
@@ -172,3 +173,5 @@ VkShaderModule vk_builtin_shader(const char *name);  // internal shaders (clear,
 
 // ---- device / window (device.c)
 void vk_save_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h);
+// (textures.c) the texture upscaler for GPU copies from a buffer (exec.c copy_buffer_to_texture)
+bool vk_upscale_copy(NvnTexture *t, TexBackend *b, VkCommandBuffer cb, const uint8_t *src, uint64_t src_row, bool whole);

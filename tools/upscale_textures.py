@@ -1,14 +1,15 @@
 """Upscale the textures a run dumped (LARECOMP_TEX_DUMP=<folder>) with realesr-animevideov3 x3, on the GPU (ncnn Vulkan).
 
-    python -I tools/upscale_textures.py <dump folder> <output folder> <model folder> [--tile 256] [--limit N]
+    python -I tools/upscale_textures.py <dump folder> <output folder> <model folder> [--tile 256] [--limit N] [--max3 8192]
 
 The method follows Waddamburo's (https://github.com/LucaSilva-r/Waddamburo-public, MIT): the same model (Real-ESRGAN "animevideov3", BSD-3-Clause:
 realesr-animevideov3-x3.param / .bin), x3, the alpha channel upscaled through the network as a grey image, cached under the content hash of the
 original. No code of that project is used here. The textures are the player's own game art: the output stays on their machine and is never committed.
 
-Input files:  <hash>_<w>x<h>.rgba   (raw RGBA8)
-Output files: <hash>_<w>x<h>.up     (4 bytes width, 4 bytes height, little endian, then raw RGBA8)
-Needs: pip install ncnn numpy
+Input files:  <hash>_<w>x<h>.bc7   (level 0's BC7 blocks, as the game uploads them)
+Output files: <hash>_<w>x<h>.up    (width, height as uint32 little endian, then the upscaled image's BC7 blocks)
+The output is 3x where the result stays within --max3 pixels a side (8192), else 2x within 16384 (the GPU's limit); larger ones are skipped.
+Needs: pip install ncnn numpy pillow texture2ddecoder etcpak
 """
 import argparse
 import glob
@@ -18,8 +19,11 @@ import struct
 import sys
 import time
 
+import etcpak
 import ncnn
 import numpy as np
+import texture2ddecoder
+from PIL import Image
 
 SCALE = 3
 
@@ -49,18 +53,66 @@ def run(net, rgb):  # (h, w, 3) uint8 -> (3, 3h, 3w) float32 0..1
     return out
 
 
-def upscale_plane(net, rgb, tile, pad=18):  # tiled, each tile with a margin as wide as the network is deep, so there are no seams
+def flat_colour(net, colour, cache):  # what the network makes of a flat area of that colour (it shifts colours a little: copying the input left seams)
+    key = tuple(int(v) for v in colour)
+    if key not in cache:
+        patch = np.empty((40, 40, 3), np.uint8)
+        patch[:] = colour
+        out = np.clip(run(net, patch).transpose(1, 2, 0) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        cache[key] = out[60, 60].copy()
+    return cache[key]
+
+
+def upscale_plane(net, rgb, scale, tile, cache, pad=18):  # (h, w, 3) uint8 -> (h*scale, w*scale, 3) uint8; tiles carry a margin as wide as the network is deep
     h, w, _ = rgb.shape
-    out = np.zeros((3, h * SCALE, w * SCALE), np.float32)
+    out = np.zeros((h * scale, w * scale, 3), np.uint8)
     for y in range(0, h, tile):
         for x in range(0, w, tile):
             y0, x0 = max(0, y - pad), max(0, x - pad)
             y1, x1 = min(h, y + tile + pad), min(w, x + tile + pad)
-            big = run(net, rgb[y0:y1, x0:x1])
             ch, cw = min(tile, h - y), min(tile, w - x)
-            oy, ox = (y - y0) * SCALE, (x - x0) * SCALE
-            out[:, y * SCALE:(y + ch) * SCALE, x * SCALE:(x + cw) * SCALE] = big[:, oy:oy + ch * SCALE, ox:ox + cw * SCALE]
-    return np.clip(out, 0.0, 1.0)
+            block = rgb[y0:y1, x0:x1]
+            if (block == block[0, 0]).all():  # (flat, an atlas's empty space: one run per colour)
+                out[y * scale:(y + ch) * scale, x * scale:(x + cw) * scale] = flat_colour(net, block[0, 0], cache)
+                continue
+            big = np.clip(run(net, block).transpose(1, 2, 0) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+            if scale != SCALE:  # (3x to 2x with the margin still on: resizing each tile without it rang at the tile's border)
+                big = np.asarray(Image.fromarray(big).resize(((x1 - x0) * scale, (y1 - y0) * scale), Image.LANCZOS))
+            oy, ox = (y - y0) * scale, (x - x0) * scale
+            out[y * scale:(y + ch) * scale, x * scale:(x + cw) * scale] = big[oy:oy + ch * scale, ox:ox + cw * scale]
+    return out
+
+
+def keep_colours(out, src, scale, cell=8, strip=512):
+    """Puts the original's low-frequency colour back (the network shifts flat areas by 1-3 levels, visible as steps between tiles): per cell of
+    `cell` source pixels, the alpha-weighted mean of the original minus that of the result, added smoothly. Detail finer than a cell stays."""
+    h, w, _ = src.shape
+    gh, gw = -(-h // cell), -(-w // cell)
+    corr = np.zeros((gh, gw, 3), np.float32)
+    for gy in range(0, gh, 64):
+        y0, y1 = gy * cell, min(h, (gy + 64) * cell)
+        so = src[y0:y1].astype(np.float32)
+        ro = out[y0 * scale:y1 * scale, :w * scale].astype(np.float32)
+        pad_h, pad_w = (-(-(y1 - y0) // cell)) * cell - (y1 - y0), gw * cell - w
+        so = np.pad(so, ((0, pad_h), (0, pad_w), (0, 0)))
+        ro = np.pad(ro, ((0, pad_h * scale), (0, pad_w * scale), (0, 0)))
+        rows = so.shape[0] // cell
+        def means(a, c):
+            weight = a[:, :, 3:4] / 255.0
+            num = (a[:, :, :3] * weight).reshape(rows, c, gw, c, 3).sum(axis=(1, 3))
+            den = weight.reshape(rows, c, gw, c, 1).sum(axis=(1, 3))
+            return num / np.maximum(den, 1e-3), den
+        ms, ds = means(so, cell)
+        mr, dr = means(ro, cell * scale)
+        corr[gy:gy + rows] = np.where((ds > 0.5) & (dr > 0.5), np.clip(ms - mr, -12, 12), 0)
+    for c in range(3):
+        plane = Image.fromarray(corr[:, :, c], mode='F')
+        full = plane.resize((gw * cell * scale, gh * cell * scale), Image.BILINEAR)
+        for y in range(0, h * scale, strip):
+            y1 = min(h * scale, y + strip)
+            add = np.asarray(full.crop((0, y, w * scale, y1)), np.float32)
+            out[y:y1, :w * scale, c] = np.clip(out[y:y1, :w * scale, c] + add + 0.5, 0, 255).astype(np.uint8)
+        del full
 
 
 def main():
@@ -70,42 +122,51 @@ def main():
     ap.add_argument('model')
     ap.add_argument('--tile', type=int, default=256)
     ap.add_argument('--limit', type=int, default=0)
+    ap.add_argument('--max3', type=int, default=8192)
     ap.add_argument('--cpu', action='store_true')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     net = load(a.model, not a.cpu)
-    files = sorted(glob.glob(os.path.join(a.dump, '*.rgba')))
+    files = sorted(glob.glob(os.path.join(a.dump, '*.bc7')), key=os.path.getsize)  # (small ones first)
     done = skipped = 0
+    cache = {}
     started = time.time()
     for path in files:
-        m = re.match(r'^([0-9a-f]{16})_(\d+)x(\d+)\.rgba$', os.path.basename(path))
+        m = re.match(r'^([0-9a-f]{16})_(\d+)x(\d+)\.bc7$', os.path.basename(path))
         if not m:
             continue
         w, h = int(m.group(2)), int(m.group(3))
         target = os.path.join(a.out, f'{m.group(1)}_{w}x{h}.up')
-        if os.path.exists(target) or w * h * SCALE * SCALE > 4096 * 4096:  # (done, or too large to be worth it)
+        scale = 3 if max(w, h) * 3 <= a.max3 else 2 if max(w, h) * 2 <= 16384 else 0
+        bw, bh = (w + 3) // 4 * 4, (h + 3) // 4 * 4
+        if os.path.exists(target) or not scale or os.path.getsize(path) != bw * bh:
             skipped += 1
             continue
-        px = np.fromfile(path, np.uint8)
-        if px.size != w * h * 4:
-            skipped += 1
-            continue
-        px = px.reshape(h, w, 4)
-        big = upscale_plane(net, px[:, :, :3], a.tile)
+        with open(path, 'rb') as f:
+            raw = f.read()
+        px = np.frombuffer(texture2ddecoder.decode_bc7(raw, bw, bh), np.uint8).reshape(bh, bw, 4)[:h, :w][:, :, [2, 1, 0, 3]]  # (it returns BGRA)
+        big = upscale_plane(net, np.ascontiguousarray(px[:, :, :3]), scale, a.tile, cache)
         alpha = px[:, :, 3]
-        if (alpha != 255).any():
-            grey = np.repeat(alpha[:, :, None], 3, axis=2)
-            big_alpha = upscale_plane(net, grey, a.tile)[0]
+        ow, oh = (w * scale + 3) // 4 * 4, (h * scale + 3) // 4 * 4
+        out = np.zeros((oh, ow, 4), np.uint8)
+        out[:h * scale, :w * scale, :3] = big
+        del big
+        if (alpha != 255).any():  # (alpha through the network too, as a grey image: crisper edges than resizing it)
+            out[:h * scale, :w * scale, 3] = upscale_plane(net, np.repeat(alpha[:, :, None], 3, axis=2), scale, a.tile, cache)[:, :, 0]
         else:
-            big_alpha = np.ones((h * SCALE, w * SCALE), np.float32)
-        out = np.dstack([big.transpose(1, 2, 0), big_alpha])
+            out[:h * scale, :w * scale, 3] = 255
+        for y in range(0, oh, 1024):  # (the network leaves a faint alpha where there was none: ghost lines under glyphs)
+            al = out[y:y + 1024, :, 3]
+            al[al < 6] = 0
+            al[al > 250] = 255
+        keep_colours(out, np.ascontiguousarray(px), scale)
         with open(target + '.tmp', 'wb') as f:
-            f.write(struct.pack('<II', w * SCALE, h * SCALE))
-            f.write((out * 255.0 + 0.5).astype(np.uint8).tobytes())
+            f.write(struct.pack('<II', ow, oh))
+            f.write(etcpak.compress_bc7(out.tobytes(), ow, oh))
         os.replace(target + '.tmp', target)
+        del out
         done += 1
-        if done % 25 == 0:
-            print(f'{done} upscaled, {time.time() - started:.0f} s', file=sys.stderr)
+        print(f'{done}: {w}x{h} x{scale}, {time.time() - started:.0f} s', file=sys.stderr, flush=True)
         if a.limit and done >= a.limit:
             break
     print(f'{done} upscaled, {skipped} skipped, {len(files)} dumped, {time.time() - started:.1f} s')

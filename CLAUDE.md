@@ -343,3 +343,7 @@ Also patched: the 90-update end counter [+0x5c4] with its presets, the 600-updat
 at once, compared later, or compared before the increment): 53 patches in all. Left out: +0x4c (70001df2bc / 70001df32c): it may count button presses.
 Final check (full Don Katsu Fight flow, 60 vs 120 Hz, buttons at the same moments): the 25 pictures taken at the same wall-clock times show the same screens (countdown, results,
 unlock popup, song select); 120 Hz median 120.0 fps (p5 117.5), 60 Hz 60.0 (59.5). Left: the title intro is a little ahead at 120 Hz; other modes (Taiko Mode, Party Game) not compared.
+
+## Texture upscale (2026-11-28): docs/TEXTURE_UPSCALE.md
+Works up to the mode menu (LARECOMP_TEX_DUMP, tools/upscale_textures.py, LARECOMP_TEX_UPSCALE); off unless those are set. Known artefacts listed in the doc. venv for it:
+C:\Users\luis1\taikorecomp\venv-upscale; model: C:\Users\luis1\taikorecomp\upscale-model; this PC's dump and output: C:\Users\luis1\taikorecomp\texdump, texup (never commit).

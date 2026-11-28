@@ -7403,6 +7403,10 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     uint32_t nz = (uint32_t)rg[5];
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    {   // (the texture upscaler: a whole level 0 may be replaced by its upscaled copy)
+        bool whole = level == 0 && !array && nz == 1 && !rg[0] && !rg[1] && !rg[2] && (uint32_t)rg[3] == t->width && (uint32_t)rg[4] == t->height;
+        if (vk_upscale_copy(t, b, cb, (const uint8_t *)(uintptr_t)src, row, whole)) return;
+    }
     uint64_t out_row = (uint64_t)wb * out_bpb;
     VkSpan s = vk_transient(out_row * hb * nz, 16);
     for (uint32_t z = 0; z < nz; z++)
